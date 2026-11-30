@@ -56,8 +56,8 @@ for (const button of buttons.filter((item) => item !== startButton && item !== a
       const request = chrome.runtime.sendMessage(copiesTitle ? { type: "copy-title" } : {
         type: "capture", mode: button.dataset.mode, destination: button.dataset.destination, delaySeconds
       });
-      if (copiesTitle || (delaySeconds === 0 && button.dataset.destination === "clipboard")) {
-        // Return focus to the page so the injected Clipboard API call is allowed.
+      if (copiesTitle || (delaySeconds === 0 && (button.dataset.destination === "clipboard" || button.dataset.mode === "element"))) {
+        // Element selection and clipboard access both need focus on the page.
         request.catch(() => {});
         window.close();
         return;

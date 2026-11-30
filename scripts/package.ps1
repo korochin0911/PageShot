@@ -35,6 +35,7 @@ $packageFiles = @(
   "manifest.json",
   "background.js",
   "capture.js",
+  "element-capture.js",
   "clipboard.js",
   "audio-recorder.js",
   "audio-service.js",

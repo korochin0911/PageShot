@@ -1,4 +1,6 @@
-export const MODES = new Set(["viewport", "fullpage"]);
+import { captureScrollElement } from "./element-capture.js";
+
+export const MODES = new Set(["viewport", "fullpage", "element"]);
 export const DESTINATIONS = new Set(["download", "clipboard"]);
 export const MAX_CAPTURE_DELAY_SECONDS = 60;
 
@@ -308,7 +310,11 @@ export function createCaptureService(api, publishStatus, now = () => Date.now(),
       if (!Number.isInteger(tab?.id) || tab.id < 0 || !Number.isInteger(tab.windowId)) {
         throw new Error("撮影するタブが見つかりません。");
       }
-      await publishStatus({ state: "capturing", mode, message: mode === "viewport" ? "表示領域を撮影しています…" : "ページ全体を撮影しています…" });
+      const messages = {
+        viewport: "表示領域を撮影しています…", fullpage: "ページ全体を撮影しています…",
+        element: "ページ内で撮影するスクロール枠をクリックしてください。"
+      };
+      await publishStatus({ state: "capturing", mode, message: messages[mode] });
       let dataUrl;
       if (mode === "viewport") {
         // captureVisibleTab accepts a window ID, not a tab ID. Never capture a switched tab.
@@ -317,6 +323,12 @@ export function createCaptureService(api, publishStatus, now = () => Date.now(),
         if (now() - lastVisibleCapture < 600) throw new Error("撮影間隔が短すぎます。少し待ってから再試行してください。");
         lastVisibleCapture = now();
         dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+      } else if (mode === "element") {
+        dataUrl = await captureScrollElement(api, tab.id, imageProcessor);
+        if (!dataUrl) {
+          await publishStatus({ state: "cancelled", mode, message: "スクロール枠の撮影をキャンセルしました。" });
+          return { ok: true, cancelled: true };
+        }
       } else {
         dataUrl = await captureFullPage(api, tab.id, imageProcessor);
       }
