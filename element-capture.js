@@ -13,21 +13,26 @@ function selectScroller() {
     shadow.append(outline, hint);
     document.documentElement.append(overlay);
 
-    function scrollerAt(x, y) {
-      overlay.style.setProperty("pointer-events", "none", "important");
-      let hit = document.elementFromPoint(x, y);
-      while (hit?.shadowRoot) {
-        const inner = hit.shadowRoot.elementFromPoint(x, y);
-        if (!inner || inner === hit || inner.getRootNode() !== hit.shadowRoot) break;
-        hit = inner;
+    function targetAt(x, y) {
+      // A decorative layer or a custom scrollbar can be a sibling of the
+      // scrollport. Keep the picker interactive while testing the layers below.
+      for (let hit of document.elementsFromPoint(x, y)) {
+        if (hit === overlay) continue;
+        while (hit.shadowRoot) {
+          const inner = hit.shadowRoot.elementsFromPoint(x, y).find(el => el.getRootNode() === hit.shadowRoot);
+          if (!inner) break;
+          hit = inner;
+        }
+        for (let el = hit; el && el !== document.scrollingElement; el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
+          if (el instanceof HTMLIFrameElement) return el;
+          if (!(el instanceof HTMLElement)) continue;
+          const style = getComputedStyle(el);
+          if ((el.scrollHeight > el.clientHeight && /^(auto|scroll|overlay)$/.test(style.overflowY)) ||
+              (el.scrollWidth > el.clientWidth && /^(auto|scroll|overlay)$/.test(style.overflowX))) return el;
+        }
       }
-      overlay.style.removeProperty("pointer-events");
-      for (let el = hit; el && el !== document.scrollingElement; el = el.parentElement || el.getRootNode().host) {
-        if (!(el instanceof HTMLElement)) continue;
-        const style = getComputedStyle(el);
-        if ((el.scrollHeight > el.clientHeight && /^(auto|scroll|overlay)$/.test(style.overflowY)) ||
-            (el.scrollWidth > el.clientWidth && /^(auto|scroll|overlay)$/.test(style.overflowX))) return el;
-      }
+      const root = document.scrollingElement;
+      if (root && (root.scrollHeight > root.clientHeight || root.scrollWidth > root.clientWidth)) return root;
     }
     function finish(el) {
       clearTimeout(timer);
@@ -35,7 +40,8 @@ function selectScroller() {
       window.removeEventListener("pagehide", cancel);
       overlay.remove();
       if (el) globalThis.pageShotScrollTarget = el;
-      resolve(Boolean(el));
+      if (el instanceof HTMLIFrameElement) el.focus({ preventScroll: true });
+      resolve(el instanceof HTMLIFrameElement ? "frame" : Boolean(el));
     }
     function cancel() { finish(null); }
     function onKey(event) {
@@ -45,7 +51,12 @@ function selectScroller() {
       cancel();
     }
     overlay.addEventListener("pointermove", event => {
-      const rect = scrollerAt(event.clientX, event.clientY)?.getBoundingClientRect();
+      const el = targetAt(event.clientX, event.clientY);
+      const rect = el === document.scrollingElement && el
+        ? { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight }
+        : el?.getBoundingClientRect();
+      hint.textContent = el instanceof HTMLIFrameElement ? "埋め込み画面です。クリックして内側のスクロール枠を選択（Escでキャンセル）"
+        : "スクロール枠をクリックして撮影（Escでキャンセル）";
       outline.hidden = !rect;
       if (rect) Object.assign(outline.style, {
         left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px"
@@ -55,7 +66,7 @@ function selectScroller() {
     overlay.addEventListener("click", event => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      const el = scrollerAt(event.clientX, event.clientY);
+      const el = targetAt(event.clientX, event.clientY);
       if (el) finish(el);
       else hint.textContent = "スクロールできる枠の内側をクリックしてください（Escでキャンセル）";
     });
@@ -80,8 +91,9 @@ async function measureScroller(position) {
   }
   if (document.hidden) return { error: "撮影対象のタブを表示して再試行してください。" };
   const rect = el.getBoundingClientRect();
-  const left = rect.left + el.clientLeft;
-  const top = rect.top + el.clientTop;
+  const root = el === document.scrollingElement;
+  const left = root ? 0 : rect.left + el.clientLeft;
+  const top = root ? 0 : rect.top + el.clientTop;
   const bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
   for (let p = el.parentElement || el.getRootNode().host; p; p = p.parentElement || p.getRootNode().host) {
     const style = getComputedStyle(p);
@@ -98,7 +110,7 @@ async function measureScroller(position) {
   }
   if (left < bounds.left - 1 || top < bounds.top - 1 ||
       left + el.clientWidth > bounds.right + 1 || top + el.clientHeight > bounds.bottom + 1 ||
-      Math.abs(rect.width - el.offsetWidth) > 1 || Math.abs(rect.height - el.offsetHeight) > 1) {
+      (!root && (Math.abs(rect.width - el.offsetWidth) > 1 || Math.abs(rect.height - el.offsetHeight) > 1))) {
     return { error: "スクロール枠の表示部分全体が画面内に収まるようにして再試行してください。" };
   }
   return {
@@ -115,6 +127,78 @@ function releaseScroller(original) {
   if (original && el?.isConnected) {
     el.scrollTo({ left: original.scrollLeft, top: original.scrollTop, behavior: "instant" });
   }
+}
+
+// Each document keeps its own selection. The parent supplies the frame's
+// current content origin even when the child's document lives in another process.
+function frameBounds() {
+  const frame = globalThis.pageShotScrollTarget;
+  if (!(frame instanceof HTMLIFrameElement) || !frame.isConnected) throw new Error("選択した埋め込み画面が閉じられました。");
+  const rect = frame.getBoundingClientRect();
+  if (Math.abs(rect.width - frame.offsetWidth) > 1 || Math.abs(rect.height - frame.offsetHeight) > 1) {
+    throw new Error("拡大・縮小された埋め込み画面の撮影には対応していません。");
+  }
+  const style = getComputedStyle(frame);
+  const left = rect.left + frame.clientLeft + parseFloat(style.paddingLeft);
+  const top = rect.top + frame.clientTop + parseFloat(style.paddingTop);
+  const bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  for (let el = frame.parentElement || frame.getRootNode().host; el; el = el.parentElement || el.getRootNode().host) {
+    if (el === document.documentElement) break;
+    const box = el.getBoundingClientRect(), css = getComputedStyle(el);
+    if (css.overflowX !== "visible") {
+      bounds.left = Math.max(bounds.left, box.left + el.clientLeft);
+      bounds.right = Math.min(bounds.right, box.left + el.clientLeft + el.clientWidth);
+    }
+    if (css.overflowY !== "visible") {
+      bounds.top = Math.max(bounds.top, box.top + el.clientTop);
+      bounds.bottom = Math.min(bounds.bottom, box.top + el.clientTop + el.clientHeight);
+    }
+  }
+  return { left, top, bounds, pageX: scrollX, pageY: scrollY };
+}
+
+async function pickerWorld(api, session, frameId) {
+  const send = (method, params) => api.debugger.sendCommand(session, method, params);
+  const { executionContextId } = await send("Page.createIsolatedWorld", { frameId, worldName: "PageShot scroll picker" });
+  async function call(func, args = [], returnByValue = true) {
+    const { result, exceptionDetails } = await send("Runtime.callFunctionOn", {
+      executionContextId, functionDeclaration: func.toString(), arguments: args.map(value => ({ value })),
+      returnByValue, awaitPromise: true
+    });
+    if (exceptionDetails) throw new Error(result?.description || "撮影対象の画面が変更されました。再試行してください。");
+    return returnByValue ? result.value : result.objectId;
+  }
+  async function child() {
+    const objectId = await call(function selectedFrame() { return globalThis.pageShotScrollTarget; }, [], false);
+    let node;
+    try { ({ node } = await send("DOM.describeNode", { objectId })); }
+    finally { await send("Runtime.releaseObject", { objectId }); }
+    if (!node.frameId) throw new Error("埋め込み画面を取得できませんでした。読み込み後に再試行してください。");
+    if (node.contentDocument) return pickerWorld(api, session, node.frameId);
+    // Out-of-process iframes have their own debugger session (Chrome 125+).
+    let onEvent, timer;
+    const attached = new Promise(resolve => {
+      onEvent = (source, method, params) => {
+        if (source.tabId === session.tabId && source.sessionId === session.sessionId &&
+            method === "Target.attachedToTarget" && params.targetInfo.targetId === node.frameId) resolve(params.sessionId);
+      };
+      api.debugger.onEvent.addListener(onEvent);
+      timer = setTimeout(() => resolve(null), 3000);
+    });
+    let sessionId;
+    try {
+      await send("Target.setAutoAttach", {
+        autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: "iframe" }]
+      });
+      sessionId = await attached;
+    } finally {
+      clearTimeout(timer);
+      api.debugger.onEvent.removeListener(onEvent);
+    }
+    if (!sessionId) throw new Error("埋め込み画面に接続できませんでした。Chrome / Edge 125以降で再試行してください。");
+    return pickerWorld(api, { tabId: session.tabId, sessionId }, node.frameId);
+  }
+  return { call, child };
 }
 
 async function captureScrollerTile(api, target, measure, size, x, y, rowHeight) {
@@ -169,21 +253,36 @@ async function captureScrollerTiles(api, target, measure, size) {
 export async function captureScrollElement(api, tabId, imageProcessor) {
   const target = { tabId };
   await api.debugger.attach(target, "1.3");
-  let documentId, original;
+  const parents = [];
+  let world, original;
   const measure = async position => {
-    const [injection] = await api.scripting.executeScript({
-      target: { tabId, documentIds: [documentId] }, func: measureScroller, args: [position]
-    });
-    if (!injection?.result || injection.result.error) {
-      throw new Error(injection?.result?.error || "スクロール枠の位置を取得できませんでした。");
+    const view = await world.call(measureScroller, [position]);
+    if (!view || view.error) throw new Error(view?.error || "スクロール枠の位置を取得できませんでした。");
+    for (let i = parents.length - 1; i >= 0; i--) {
+      const frame = await parents[i].call(frameBounds);
+      view.left += frame.left;
+      view.top += frame.top;
+      view.pageX = frame.pageX;
+      view.pageY = frame.pageY;
+      if (view.left < frame.bounds.left - 1 || view.top < frame.bounds.top - 1 ||
+          view.left + view.clientWidth > frame.bounds.right + 1 || view.top + view.clientHeight > frame.bounds.bottom + 1) {
+        throw new Error("スクロール枠の表示部分全体が画面内に収まるようにして再試行してください。");
+      }
     }
-    return injection.result;
+    return view;
   };
   try {
-    const [selection] = await api.scripting.executeScript({ target, func: selectScroller });
-    if (selection?.result === false) return null;
-    if (!selection?.result || !selection.documentId) throw new Error("スクロール枠を選択できませんでした。");
-    documentId = selection.documentId;
+    const { frameTree } = await api.debugger.sendCommand(target, "Page.getFrameTree");
+    world = await pickerWorld(api, target, frameTree.frame.id);
+    let selection = await world.call(selectScroller);
+    while (selection === "frame") {
+      const child = await world.child();
+      parents.push(world);
+      world = child;
+      selection = await world.call(selectScroller);
+    }
+    if (selection === false) return null;
+    if (selection !== true) throw new Error("スクロール枠を選択できませんでした。");
     original = await measure(null);
     let size = original;
     for (let pass = 0; pass < 2; pass++) {
@@ -195,15 +294,13 @@ export async function captureScrollElement(api, tabId, imageProcessor) {
     throw new Error("スクロール枠の内容の大きさが変化し続けています。読み込みが終わってから再試行してください。");
   } finally {
     try {
-      if (documentId) {
-        await api.scripting.executeScript({
-          target: { tabId, documentIds: [documentId] }, func: releaseScroller, args: [original ?? null]
-        }).catch(error => {
-          // Navigation destroys both the isolated world and its scroll target.
-          if (!/No document with id|No tab with id|No frame with id/i.test(String(error))) throw error;
+      if (world) {
+        await world.call(releaseScroller, [original ?? null]).catch(error => {
+          if (!/context.*(destroyed|not found)|Cannot find context|not attached|Session with given id not found|No tab with given id/i.test(String(error))) throw error;
         });
       }
     } finally {
+      await Promise.allSettled(parents.map(parent => parent.call(releaseScroller, [null])));
       await api.debugger.detach(target).catch(error => {
         if (!/not attached|No tab with given id|No target with given id/i.test(String(error))) throw error;
       });

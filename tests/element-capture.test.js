@@ -2,20 +2,56 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCaptureService } from "../capture.js";
 
-function fixture({ selected = true, failTile = 0, afterShot = () => ({}), verifyStitch } = {}) {
+function fixture({ selected = true, inFrame = false, failTile = 0, afterShot = () => ({}), verifyStitch } = {}) {
   const clips = [], statuses = [], copies = [], downloads = [];
   const original = {
     width: 135, height: 95, clientWidth: 100, clientHeight: 60,
     pageX: 10, pageY: 20, left: 12, top: 16, scrollLeft: 7, scrollTop: 9
   };
-  let restored, detached = false;
+  let restored, detached = false, frameListener;
   let current = original;
   const api = {
     tabs: { getZoom: async () => 1.25 },
     debugger: {
+      onEvent: {
+        addListener: listener => { frameListener = listener; },
+        removeListener: listener => { assert.equal(listener, frameListener); frameListener = null; }
+      },
       attach: async () => {},
       detach: async () => { detached = true; },
-      sendCommand: async (_, method, { clip, captureBeyondViewport }) => {
+      sendCommand: async (session, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "original-document" } } };
+        if (method === "DOM.describeNode") return { node: { frameId: "child" } };
+        if (method === "Runtime.releaseObject") return {};
+        if (method === "Target.setAutoAttach") {
+          frameListener(session, "Target.attachedToTarget", { sessionId: "s1", targetInfo: { targetId: "child" } });
+          return {};
+        }
+        if (method === "Page.createIsolatedWorld") {
+          assert.equal(params.frameId, session.sessionId ? "child" : "original-document");
+          return { executionContextId: 42 };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          assert.equal(params.executionContextId, 42);
+          const name = params.functionDeclaration.match(/function (\w+)\(/)[1];
+          if (name === "selectScroller") return { result: { value: inFrame && !session.sessionId ? "frame" : selected } };
+          if (name === "selectedFrame") return { result: { objectId: "frame-owner" } };
+          if (name === "frameBounds") return { result: { value: {
+            left: 30, top: 50, pageX: 0, pageY: 100, bounds: { left: 0, top: 0, right: 800, bottom: 600 }
+          } } };
+          const position = params.arguments[0].value;
+          if (name === "releaseScroller") {
+            if (position) restored = position;
+            return { result: {} };
+          }
+          assert.equal(name, "measureScroller");
+          if (position) current = {
+            ...current, x: Math.min(position.x, current.width - current.clientWidth),
+            y: Math.min(position.y, current.height - current.clientHeight)
+          };
+          return { result: { value: { ...current } } };
+        }
+        const { clip, captureBeyondViewport } = params;
         assert.equal(method, "Page.captureScreenshot");
         assert.equal(captureBeyondViewport, false);
         clips.push(clip);
@@ -24,20 +60,6 @@ function fixture({ selected = true, failTile = 0, afterShot = () => ({}), verify
         return { data: String(clips.length) };
       }
     },
-    scripting: { executeScript: async ({ target, func, args }) => {
-      if (func.name === "selectScroller") return [{ result: selected, documentId: "original-document" }];
-      assert.deepEqual(target, { tabId: 5, documentIds: ["original-document"] });
-      if (func.name === "releaseScroller") {
-        restored = args[0];
-        return [{}];
-      }
-      const position = args[0];
-      if (position) current = {
-        ...current, x: Math.min(position.x, current.width - current.clientWidth),
-        y: Math.min(position.y, current.height - current.clientHeight)
-      };
-      return [{ result: current }];
-    } },
     downloads: { download: async options => { downloads.push(options); return 1; } }
   };
   const capture = createCaptureService(api, async status => statuses.push(status), Date.now,
@@ -78,6 +100,16 @@ test("cancelling selection produces no output and releases the debugger", async 
   assert.equal(f.statuses.at(-1).state, "cancelled");
   assert.equal(f.clips.length, 0);
   assert.equal(f.downloads.length, 0);
+  assert.equal(f.detached, true);
+});
+
+test("a panel inside another site's frame is scrolled in the child and cropped on the parent page", async () => {
+  const f = fixture({ inFrame: true });
+  assert.equal((await f.run("download")).ok, true);
+  assert.deepEqual(f.clips[0], { x: (30 + 12) * 1.25, y: (100 + 50 + 16) * 1.25,
+    width: 125, height: 75, scale: 0.8 });
+  assert.equal(f.restored.scrollLeft, f.original.scrollLeft);
+  assert.equal(f.restored.scrollTop, f.original.scrollTop);
   assert.equal(f.detached, true);
 });
 

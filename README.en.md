@@ -40,7 +40,9 @@ Keyboard shortcuts capture immediately.
 
 ## Capture a scrollable panel
 
-Choose **PNG保存** (Save PNG) or **コピー** (Copy) under **スクロール枠を選択** (Select a scrollable panel). Hover over the panel and click when its outline turns blue, or press Esc to cancel. If you set a timer, select the panel after the countdown. Keep its visible area on screen and avoid scrolling during capture. PageShot scrolls the panel in both directions, stitches its contents into one PNG and restores its original position. Panels inside iframes cannot be selected. Sticky headers can appear more than once.
+Choose **PNG保存** (Save PNG) or **コピー** (Copy) under **スクロール枠を選択** (Select a scrollable panel). Hover over the panel and click when its outline turns blue, or press Esc to cancel. If the hint says **埋め込み画面です** (Embedded frame), click to enter the frame, then click the outlined panel inside. Cross-site frames require Chrome / Edge 125 or later.
+
+If you set a timer, select the panel after the countdown. Keep its visible area on screen and avoid scrolling during capture. PageShot scrolls the panel in both directions, stitches its contents into one PNG and restores its original position. Sticky headers can appear more than once.
 
 ## Saved files and clipboard results
 
@@ -161,13 +163,13 @@ Generate a ZIP containing only the files needed to run the extension:
 npm.cmd run package
 ```
 
-The output is `dist/korochin-pageshot-v1.5.1.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
+The output is `dist/korochin-pageshot-v1.5.2.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
 
 On GitHub, pushing a tag whose version matches `manifest.json` runs tests and syntax checks, then automatically creates a release with the ZIP attached.
 
 ```powershell
-git tag v1.5.1
-git push origin v1.5.1
+git tag v1.5.2
+git push origin v1.5.2
 ```
 
 If the tag version does not match `manifest.json`, the workflow fails to prevent an incorrect release. Before the next release, update `manifest.json` and `package.json` to the same version.
