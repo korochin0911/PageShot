@@ -117,6 +117,55 @@ function releaseScroller(original) {
   }
 }
 
+async function captureScrollerTile(api, target, measure, size, x, y, rowHeight) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const view = await measure({ x, y });
+    if (view.width !== size.width || view.height !== size.height) return null;
+    const width = Math.min(view.clientWidth, size.width - x);
+    const height = Math.min(view.clientHeight, rowHeight);
+    if (width <= 0 || height <= 0 || x < view.x - 1 || y < view.y - 1 ||
+        x + width > view.x + view.clientWidth + 1 || y + height > view.y + view.clientHeight + 1) {
+      continue;
+    }
+    // The panel is already visible. Extending the capture surface can cause
+    // a responsive dashboard to resize its panel during the screenshot.
+    const zoom = await api.tabs.getZoom(target.tabId);
+    const { data } = await api.debugger.sendCommand(target, "Page.captureScreenshot", {
+      format: "png", fromSurface: true, captureBeyondViewport: false,
+      clip: {
+        x: (view.pageX + view.left + x - view.x) * zoom, y: (view.pageY + view.top + y - view.y) * zoom,
+        width: width * zoom, height: height * zoom, scale: 1 / zoom
+      }
+    });
+    if (!data) throw new Error("スクロール枠の画像を取得できませんでした。");
+    const after = await measure(null);
+    if (after.width !== size.width || after.height !== size.height) return null;
+    if (["x", "y", "left", "top", "pageX", "pageY", "clientWidth", "clientHeight"]
+      .some(key => Math.abs(after[key] - view[key]) > 1)) continue;
+    return {
+      x, y, width, height, sourceX: 0, sourceY: 0, viewportWidth: width, viewportHeight: height,
+      dataUrl: "data:image/png;base64," + data
+    };
+  }
+  throw new Error("スクロール枠の位置が安定せず撮影できませんでした。画面の読み込みやアニメーションが終わってから再試行してください。");
+}
+
+async function captureScrollerTiles(api, target, measure, size) {
+  const tiles = [];
+  for (let y = 0; y < size.height;) {
+    let rowHeight = size.height - y;
+    for (let x = 0; x < size.width;) {
+      const tile = await captureScrollerTile(api, target, measure, size, x, y, rowHeight);
+      if (!tile) return null;
+      tiles.push(tile);
+      x += tile.width;
+      rowHeight = tile.height;
+    }
+    y += rowHeight;
+  }
+  return tiles;
+}
+
 export async function captureScrollElement(api, tabId, imageProcessor) {
   const target = { tabId };
   await api.debugger.attach(target, "1.3");
@@ -136,44 +185,14 @@ export async function captureScrollElement(api, tabId, imageProcessor) {
     if (!selection?.result || !selection.documentId) throw new Error("スクロール枠を選択できませんでした。");
     documentId = selection.documentId;
     original = await measure(null);
-    const { width, height, clientWidth, clientHeight } = original;
-    if (clientWidth <= 0 || clientHeight <= 0) throw new Error("スクロール枠の表示サイズを取得できませんでした。");
-    const tiles = [];
-    for (let y = 0; y < height; y += clientHeight) {
-      for (let x = 0; x < width; x += clientWidth) {
-        const view = await measure({ x, y });
-        const tileWidth = Math.min(clientWidth, width - x);
-        const tileHeight = Math.min(clientHeight, height - y);
-        if (view.width !== width || view.height !== height ||
-            view.clientWidth !== clientWidth || view.clientHeight !== clientHeight ||
-            x < view.x - 1 || y < view.y - 1 ||
-            x + tileWidth > view.x + clientWidth + 1 || y + tileHeight > view.y + clientHeight + 1) {
-          throw new Error("撮影中にスクロール枠のサイズまたは表示位置が変わりました。");
-        }
-        // The screenshot clip uses device-independent pixels. DOM geometry
-        // uses CSS pixels, which differ from DIPs at non-default tab zoom.
-        const zoom = await api.tabs.getZoom(tabId);
-        const { data } = await api.debugger.sendCommand(target, "Page.captureScreenshot", {
-          format: "png", fromSurface: true, captureBeyondViewport: true,
-          clip: {
-            x: (view.pageX + view.left + x - view.x) * zoom, y: (view.pageY + view.top + y - view.y) * zoom,
-            width: tileWidth * zoom, height: tileHeight * zoom, scale: 1 / zoom
-          }
-        });
-        if (!data) throw new Error("スクロール枠の画像を取得できませんでした。");
-        const after = await measure(null);
-        if (["x", "y", "left", "top", "pageX", "pageY", "width", "height", "clientWidth", "clientHeight"]
-          .some(key => Math.abs(after[key] - view[key]) > 1)) {
-          throw new Error("撮影中にスクロール枠が移動しました。再試行してください。");
-        }
-        tiles.push({
-          x, y, width: tileWidth, height: tileHeight,
-          sourceX: 0, sourceY: 0, viewportWidth: tileWidth, viewportHeight: tileHeight,
-          dataUrl: "data:image/png;base64," + data
-        });
-      }
+    let size = original;
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass > 0) size = await measure({ x: 0, y: 0 });
+      if (size.clientWidth <= 0 || size.clientHeight <= 0) throw new Error("スクロール枠の表示サイズを取得できませんでした。");
+      const tiles = await captureScrollerTiles(api, target, measure, size);
+      if (tiles) return await imageProcessor.stitch(tiles, { width: size.width, height: size.height });
     }
-    return await imageProcessor.stitch(tiles, { width, height });
+    throw new Error("スクロール枠の内容の大きさが変化し続けています。読み込みが終わってから再試行してください。");
   } finally {
     try {
       if (documentId) {

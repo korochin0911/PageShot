@@ -276,7 +276,7 @@ export async function captureFullPage(api, tabId, imageProcessor = null) {
   }
 }
 
-export function explainError(error) {
+export function explainError(error, mode) {
   const detail = error?.message || String(error);
   if (/フォーカス/.test(detail)) {
     return `クリップボードにコピーできませんでした。\n${detail}`;
@@ -293,6 +293,7 @@ export function explainError(error) {
   if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND|quota/i.test(detail)) {
     return "撮影間隔が短すぎます。少し待ってから再試行してください。";
   }
+  if (mode === "element") return detail;
   return `撮影できませんでした。ページ全体の場合は開発者ツールを閉じ、長いページでは表示領域の撮影もお試しください。\n${detail}`;
 }
 
@@ -347,7 +348,7 @@ export function createCaptureService(api, publishStatus, now = () => Date.now(),
       await publishStatus({ state: "started", mode, destination, filename, downloadId, message: "PNGのダウンロードを開始しました。保存状況はブラウザのダウンロード一覧で確認できます。" });
       return { ok: true, destination, downloadId, filename };
     } catch (error) {
-      const message = explainError(error);
+      const message = explainError(error, mode);
       await publishStatus({ state: "error", mode, message });
       return { ok: false, error: message };
     } finally {

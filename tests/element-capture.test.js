@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCaptureService } from "../capture.js";
 
-function fixture({ selected = true, failTile = 0 } = {}) {
+function fixture({ selected = true, failTile = 0, afterShot = () => ({}), verifyStitch } = {}) {
   const clips = [], statuses = [], copies = [], downloads = [];
   const original = {
     width: 135, height: 95, clientWidth: 100, clientHeight: 60,
@@ -15,10 +15,12 @@ function fixture({ selected = true, failTile = 0 } = {}) {
     debugger: {
       attach: async () => {},
       detach: async () => { detached = true; },
-      sendCommand: async (_, method, { clip }) => {
+      sendCommand: async (_, method, { clip, captureBeyondViewport }) => {
         assert.equal(method, "Page.captureScreenshot");
+        assert.equal(captureBeyondViewport, false);
         clips.push(clip);
         if (clips.length === failTile) throw new Error("capture failed");
+        current = { ...current, ...afterShot(clips.length, current) };
         return { data: String(clips.length) };
       }
     },
@@ -30,7 +32,10 @@ function fixture({ selected = true, failTile = 0 } = {}) {
         return [{}];
       }
       const position = args[0];
-      if (position) current = { ...original, x: Math.min(position.x, 35), y: Math.min(position.y, 35) };
+      if (position) current = {
+        ...current, x: Math.min(position.x, current.width - current.clientWidth),
+        y: Math.min(position.y, current.height - current.clientHeight)
+      };
       return [{ result: current }];
     } },
     downloads: { download: async options => { downloads.push(options); return 1; } }
@@ -38,6 +43,10 @@ function fixture({ selected = true, failTile = 0 } = {}) {
   const capture = createCaptureService(api, async status => statuses.push(status), Date.now,
     async png => copies.push(png), {
       stitch: async (tiles, size) => {
+        if (verifyStitch) {
+          verifyStitch(tiles, size);
+          return "data:image/png;base64,STITCHED";
+        }
         assert.deepEqual(size, { width: 135, height: 95 });
         assert.deepEqual(tiles.map(t => [t.x, t.y, t.width, t.height]), [
           [0, 0, 100, 60], [100, 0, 35, 60], [0, 60, 100, 35], [100, 60, 35, 35]
@@ -78,4 +87,53 @@ test("a failed tile restores the original pane position and discards partial out
   assert.deepEqual(f.restored, f.original);
   assert.equal(f.detached, true);
   assert.equal(f.copies.length, 0);
+});
+
+test("a transient panel shift discards the stale tile and uses its new origin", async () => {
+  const f = fixture({
+    afterShot: shot => shot === 2 ? { top: 28 } : {},
+    verifyStitch: tiles => assert.deepEqual(tiles.map(t => t.dataUrl.split(",")[1]), ["1", "3", "4", "5"])
+  });
+  assert.equal((await f.run("download")).ok, true);
+  assert.equal(f.clips[2].y - f.clips[1].y, 12 * 1.25);
+  assert.deepEqual(f.restored, f.original);
+});
+
+test("a change in content height restarts the entire image with the new dimensions", async () => {
+  const f = fixture({
+    afterShot: shot => shot === 2 ? { height: 109, clientHeight: 50 } : {},
+    verifyStitch: (tiles, size) => {
+      assert.deepEqual(size, { width: 135, height: 109 });
+      assert.deepEqual(tiles.map(t => [t.y, t.height]), [
+        [0, 50], [0, 50], [50, 50], [50, 50], [100, 9], [100, 9]
+      ]);
+      assert.equal(tiles[0].dataUrl, "data:image/png;base64,3");
+    }
+  });
+  assert.equal((await f.run("download")).ok, true);
+  assert.deepEqual(f.restored, f.original);
+});
+
+test("a continuously moving panel stops after bounded retries without saving a partial PNG", async () => {
+  const f = fixture({ afterShot: (_, current) => ({ left: current.left + 4 }) });
+  const result = await f.run("download");
+  assert.match(result.error, /スクロール枠の位置が安定せず/);
+  assert.doesNotMatch(result.error, /開発者ツール/);
+  assert.equal(f.clips.length, 3);
+  assert.equal(f.downloads.length, 0);
+  assert.deepEqual(f.restored, f.original);
+  assert.equal(f.detached, true);
+});
+
+test("when the visible pane shrinks mid-row the next row starts at the shortest captured tile", async () => {
+  const f = fixture({
+    afterShot: shot => shot === 2 ? { clientHeight: 40 } : {},
+    verifyStitch: (tiles, size) => {
+      assert.deepEqual(size, { width: 135, height: 95 });
+      assert.deepEqual(tiles.map(t => [t.x, t.y, t.height]), [
+        [0, 0, 60], [100, 0, 40], [0, 40, 40], [100, 40, 40], [0, 80, 15], [100, 80, 15]
+      ]);
+    }
+  });
+  assert.equal((await f.run("download")).ok, true);
 });
