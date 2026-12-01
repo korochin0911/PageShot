@@ -75,7 +75,7 @@ Closing the captured tab or ending sharing saves the audio collected so far. Rec
 1. Click the extension icon in the tab you want to capture, then choose settings under **コマ送り画像** (Frame sequence). The defaults are **3 seconds, 10 fps, WebP, and a maximum width of 1280 px**.
 2. Click **2秒後に連続撮影** (Start capturing in 2 seconds). The popup closes and capture starts after a two-second countdown, giving you time to interact with the animation or scroll the page.
 3. Capture ends automatically after the selected duration. The extension saves the selected output file in your downloads folder under `screenshots`.
-4. To finish early, reopen the extension popup and click **途中で停止して保存** (Stop and save). You can also cancel during the countdown.
+4. Reopen the extension popup during capture and click **途中で停止して保存** (Stop and save) to keep the frames captured so far. Use **保存せずにキャンセル** (Cancel without saving) during the countdown, capture, or file creation.
 
 Available settings are 1 / 2 / 3 / 5 / 10 / 30 seconds or 1 / 2 / 3 / 5 / 10 minutes (up to 10 minutes), a target rate of 2 / 5 / 10 / 30 fps, a ZIP of WebP or PNG frames, GIF, animated WebP, or MP4, and a maximum width of 960 / 1280 / 1920 px. Settings are retained for the next capture and also apply when using a shortcut.
 
@@ -165,13 +165,13 @@ Generate a ZIP containing only the files needed to run the extension:
 npm.cmd run package
 ```
 
-The output is `dist/korochin-pageshot-v1.6.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
+The output is `dist/korochin-pageshot-v1.7.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
 
 On GitHub, pushing a tag whose version matches `manifest.json` runs tests and syntax checks, then automatically creates a release with the ZIP attached.
 
 ```powershell
-git tag v1.6.0
-git push origin v1.6.0
+git tag v1.7.0
+git push origin v1.7.0
 ```
 
 If the tag version does not match `manifest.json`, the workflow fails to prevent an incorrect release. Before the next release, update `manifest.json` and `package.json` to the same version.

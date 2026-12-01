@@ -11,17 +11,19 @@ export function crc32(bytes) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export async function makeZip(entries) {
+export async function makeZip(entries, signal) {
   if (entries.length > 65535) throw new Error("ZIPのファイル数が多すぎます。");
   const locals = [], directories = [];
   let offset = 0, directorySize = 0;
   for (const entry of entries) {
+    signal?.throwIfAborted();
     if (!/^[a-zA-Z0-9_./-]+$/.test(entry.name) || entry.name.startsWith("/") || entry.name.split("/").includes("..")) {
       throw new Error("ZIPのファイル名が正しくありません。");
     }
     const name = encoder.encode(entry.name);
     const blob = entry.blob instanceof Blob ? entry.blob : new Blob([entry.blob]);
     const bytes = new Uint8Array(await blob.arrayBuffer());
+    signal?.throwIfAborted();
     const crc = crc32(bytes);
     if (offset + bytes.length + name.length + 30 > 0xffffffff) throw new Error("ZIPが大きすぎます。");
     const local = new Uint8Array(30 + name.length);

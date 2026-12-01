@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createExclusiveRunner, fittedSize, frameName, nextFrameAt, sequenceOptions } from "../sequence.js";
 import { createSequenceService } from "../sequence-service.js";
 import { crc32, makeZip } from "../zip.js";
-import { recordSequence, releaseSequence, stopSequence } from "../sequence-recorder.js";
+import { cancelSequence, recordSequence, releaseSequence, stopSequence } from "../sequence-recorder.js";
 import { frameTimeline } from "../sequence-animation.js";
 import { readSequenceZip } from "../sequence-import.js";
 import { Muxer, ArrayBufferTarget } from "../vendor/mp4-muxer/mp4-muxer.js";
@@ -69,7 +69,7 @@ test("capture lock excludes other operations and releases after an exception", a
   assert.equal(await run(() => 42), 42);
 });
 
-function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress" } = {}) {
+function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress", onRecord } = {}) {
   const data = {}, statuses = [], calls = [];
   const api = {
     tabs: { query: async () => [{ id: 42, title: "Example", url: "https://example.com/" }] },
@@ -86,7 +86,10 @@ function serviceFixture({ cancel = false, failDownload = false, downloadState = 
   };
   const process = async (type, payload) => {
     calls.push([type, payload]);
-    if (type === "record-sequence") return cancel ? { cancelled: true } : { url: "blob:archive", frameCount: 30, stopReason: "duration" };
+    if (type === "record-sequence") {
+      await onRecord?.();
+      return cancel ? { cancelled: true } : { url: "blob:archive", frameCount: 30, stopReason: "duration" };
+    }
   };
   const service = createSequenceService(api, async (status) => statuses.push(status), process);
   return { service, data, statuses, calls };
@@ -118,7 +121,16 @@ test("download race and download errors release URLs; countdown cancellation sav
   assert.ok(!cancelled.calls.some(([type]) => type === "download"));
 });
 
-async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, encodeFailure = false } = {}) {
+test("cancelling as the output becomes ready releases it without starting a download", async () => {
+  const f = serviceFixture({ onRecord: () => f.service.cancel() });
+  assert.deepEqual(await f.service.run({}), { ok: true, cancelled: true });
+  assert.ok(f.calls.some(([type]) => type === "cancel-sequence"));
+  assert.ok(!f.calls.some(([type]) => type === "download"));
+  assert.deepEqual(f.calls.at(-1), ["release-sequence", { url: "blob:archive" }]);
+  assert.equal(f.statuses.at(-1).state, "cancelled");
+});
+
+async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false } = {}) {
   let now = 0, stopped = 0, removed = false;
   const statuses = [], labels = [];
   const track = { readyState: "live", stop() { stopped++; this.readyState = "ended"; } };
@@ -144,7 +156,10 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, encod
       toBlob: (callback, type) => { now += encodingMs; callback(encodeFailure ? null : new Blob(["image"], { type })); }
     }
   });
-  replace("createImageBitmap", async () => ({ width: 1280, height: 720, close() {} }));
+  replace("createImageBitmap", async () => {
+    onBitmap();
+    return { width: 1280, height: 720, close() {} };
+  });
   replace("chrome", { runtime: { sendMessage: async ({ status }) => { statuses.push(status); onStatus(status); } } });
   try { await run({ statuses, labels }); }
   finally {
@@ -241,7 +256,24 @@ test("MP4 sample durations include the explicit final frame hold", () => {
 test("cancel during countdown stops capture without creating an archive", async () => {
   await recorderFixture(async () => {
     assert.deepEqual(await recordSequence("stream", {}, {}), { cancelled: true });
-  }, { onStatus: (status) => { if (status.state === "countdown") stopSequence(); } });
+  }, { onStatus: (status) => { if (status.state === "countdown") cancelSequence(); } });
+});
+
+test("cancel during capture discards existing frames without packaging", async () => {
+  await recorderFixture(async ({ statuses }) => {
+    assert.deepEqual(await recordSequence("stream", {}, {}), { cancelled: true });
+    assert.ok(!statuses.some(({ state }) => state === "packaging"));
+  }, { onStatus: (status) => { if (status.state === "recording" && status.message.includes("コマ")) cancelSequence(); } });
+});
+
+test("cancel during ZIP or animation creation interrupts processing", async () => {
+  for (const format of ["webp", "gif"]) {
+    let decoded = 0;
+    await recorderFixture(async () => {
+      assert.deepEqual(await recordSequence("stream", { format }, {}), { cancelled: true });
+      assert.equal(decoded, 1);
+    }, { onBitmap: () => { decoded++; cancelSequence(); } });
+  }
 });
 
 test("stop during recording saves a partial archive; failed encoding releases capture", async () => {

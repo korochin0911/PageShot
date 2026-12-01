@@ -197,6 +197,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     processImage("stop-sequence", {}).then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
+  if (message?.type === "sequence-cancel") {
+    sequence.cancel().then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
   if (message?.type === "sequence-start") {
     exclusive(() => sequence.run(message.options)).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
     return true;

@@ -1,5 +1,5 @@
 import { bandsAreRepeated, repetitionBands, repetitionOffsets } from "./image-analysis.js";
-import { recordSequence, releaseSequence, stopSequence } from "./sequence-recorder.js";
+import { cancelSequence, recordSequence, releaseSequence, stopSequence } from "./sequence-recorder.js";
 import { createAudioRecorder } from "./audio-recorder.js";
 
 const audio = createAudioRecorder({
@@ -102,8 +102,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (["prepare-sequence", "stop-sequence", "release-sequence"].includes(message.type)) {
+  if (["prepare-sequence", "stop-sequence", "cancel-sequence", "release-sequence"].includes(message.type)) {
     if (message.type === "stop-sequence") stopSequence();
+    if (message.type === "cancel-sequence") cancelSequence();
     if (message.type === "release-sequence") releaseSequence(message.url);
     sendResponse({ ok: true });
     return;

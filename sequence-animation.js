@@ -113,7 +113,7 @@ async function mp4Encoder(canvas, fps) {
   };
 }
 
-export async function generateAnimation(format, frames, { width, height, fps, durationActualMs }, progress) {
+export async function generateAnimation(format, frames, { width, height, fps, durationActualMs }, progress, signal) {
   if (!frames.length || !["gif", "animated-webp", "mp4"].includes(format)) throw new Error("変換形式または連番画像が無効です。");
   const canvas = document.createElement("canvas");
   const isMp4 = format === "mp4", isGif = format === "gif";
@@ -127,9 +127,11 @@ export async function generateAnimation(format, frames, { width, height, fps, du
   let hasAlpha = false, bytes = 0;
   try {
     for (let i = 0; i < frames.length; i++) {
+      signal?.throwIfAborted();
       const { blob } = frames[i];
       const image = await createImageBitmap(blob);
       try {
+        signal?.throwIfAborted();
         if (image.width !== width || image.height !== height) throw new Error("連番画像の寸法が一致しません。");
         if (mp4 || gif || blob.type !== "image/webp") context.drawImage(image, 0, 0);
       } finally { image.close(); }
@@ -150,6 +152,7 @@ export async function generateAnimation(format, frames, { width, height, fps, du
       }
       if (progress) await progress(i + 1, frames.length);
     }
+    signal?.throwIfAborted();
     if (mp4) return await mp4.finish();
     if (gif) { gif.finish(); return new Blob([gif.bytesView()], { type: "image/gif" }); }
     const vp8x = new Uint8Array(10);

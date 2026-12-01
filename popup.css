@@ -29,8 +29,8 @@ select, .capture-timer input { border: 1px solid #82998a; border-radius: 6px; fo
 select { width: 100%; padding: 7px; }
 select option { color: #20352f; background: #f5f7f4; }
 select:focus-visible, .capture-timer input:focus-visible { outline: 3px solid #1a8878; outline-offset: 2px; }
-#sequence-stop, #audio-stop, #capture-cancel { width: 100%; padding: 7px 10px; border: 1px solid #ba4938; border-radius: 8px; color: inherit; background: transparent; cursor: pointer; }
-#sequence-stop, #audio-stop { margin-top: 8px; }
+#sequence-stop, #sequence-cancel, #audio-stop, #capture-cancel { width: 100%; padding: 7px 10px; border: 1px solid #ba4938; border-radius: 8px; color: inherit; background: transparent; cursor: pointer; }
+#sequence-stop, #sequence-cancel, #audio-stop { margin-top: 8px; }
 #audio-elapsed { color: #b42318; font-variant-numeric: tabular-nums; }
 @media (prefers-color-scheme: dark) {
   :root { color: #e2ede7; background: #17221d; }

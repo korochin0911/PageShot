@@ -8,6 +8,7 @@ const captureDelaySetting = document.querySelector("#capture-delay-setting");
 const captureCancelButton = document.querySelector("#capture-cancel");
 const startButton = document.querySelector("#sequence-start");
 const stopButton = document.querySelector("#sequence-stop");
+const sequenceCancelButton = document.querySelector("#sequence-cancel");
 const audioStartButton = document.querySelector("#audio-start");
 const audioStopButton = document.querySelector("#audio-stop");
 const audioElapsed = document.querySelector("#audio-elapsed");
@@ -32,8 +33,8 @@ function showStatus(status) {
   const waitingForCapture = status.state === "countdown" && status.operation === "capture-delay";
   captureDelaySetting.hidden = waitingForCapture;
   captureCancelButton.hidden = !waitingForCapture;
-  stopButton.hidden = status.mode !== "sequence" || !["countdown", "recording"].includes(status.state);
-  stopButton.textContent = status.state === "countdown" ? "撮影をキャンセル" : "途中で停止して保存";
+  stopButton.hidden = status.mode !== "sequence" || status.state !== "recording";
+  sequenceCancelButton.hidden = status.mode !== "sequence" || !["countdown", "recording", "packaging"].includes(status.state);
   audioStopButton.hidden = status.mode !== "audio" || status.state !== "recording";
   audioElapsed.hidden = audioStopButton.hidden;
   updateElapsed();
@@ -124,14 +125,19 @@ audioStopButton.addEventListener("click", async () => {
   finally { audioStopButton.disabled = false; }
 });
 
-stopButton.addEventListener("click", async () => {
-  stopButton.disabled = true;
-  try {
-    const result = await chrome.runtime.sendMessage({ type: "sequence-stop" });
-    if (!result?.ok) throw new Error(result?.error || "停止できませんでした。");
-  } catch (error) { showStatus({ state: "error", message: error.message }); }
-  finally { stopButton.disabled = false; }
-});
+for (const [button, type, fallback] of [
+  [stopButton, "sequence-stop", "停止できませんでした。"],
+  [sequenceCancelButton, "sequence-cancel", "キャンセルできませんでした。"]
+]) {
+  button.addEventListener("click", async () => {
+    stopButton.disabled = sequenceCancelButton.disabled = true;
+    try {
+      const result = await chrome.runtime.sendMessage({ type });
+      if (!result?.ok) throw new Error(result?.error || fallback);
+    } catch (error) { showStatus({ state: "error", message: error.message }); }
+    finally { stopButton.disabled = sequenceCancelButton.disabled = false; }
+  });
+}
 
 document.querySelector("#shortcuts").addEventListener("click", () => {
   const scheme = /Edg\//.test(navigator.userAgent) ? "edge" : "chrome";

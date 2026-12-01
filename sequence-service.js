@@ -2,6 +2,15 @@ import { filenameFor } from "./capture.js";
 import { SEQUENCE_OUTPUTS, sequenceOptions } from "./sequence.js";
 
 export function createSequenceService(api, publish, processImage) {
+  let pendingCapture;
+
+  async function cancel() {
+    if (!pendingCapture) return;
+    // A file can arrive while the cancellation message is still in transit.
+    pendingCapture.cancelled = true;
+    await processImage("cancel-sequence", {});
+  }
+
   async function releaseDownload(id) {
     const key = `sequenceDownload-${id}`;
     const stored = await api.storage.session.get(key);
@@ -21,14 +30,22 @@ export function createSequenceService(api, publish, processImage) {
       // First create the receiver, then obtain and immediately consume the short-lived stream ID.
       await processImage("prepare-sequence", {});
       const streamId = await api.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-      const result = await processImage("record-sequence", {
-        streamId, options, page: { title: tab.title ?? "", url: tab.url ?? "" }
-      });
-      if (result.cancelled) {
+      const capture = { cancelled: false };
+      pendingCapture = capture;
+      let result;
+      try {
+        result = await processImage("record-sequence", {
+          streamId, options, page: { title: tab.title ?? "", url: tab.url ?? "" }
+        });
+      } finally {
+        pendingCapture = undefined;
+      }
+      archiveUrl = result.url;
+      if (result.cancelled || capture.cancelled) {
+        if (archiveUrl) await processImage("release-sequence", { url: archiveUrl }).catch(() => {});
         await publish({ state: "cancelled", mode: "sequence", message: "連続撮影をキャンセルしました。" });
         return { ok: true, cancelled: true };
       }
-      archiveUrl = result.url;
       const output = SEQUENCE_OUTPUTS[options.format];
       const filename = filenameFor("sequence").replace(/\.png$/, "." + output.extension);
       downloadId = await api.downloads.download({ url: archiveUrl, filename, saveAs: false, conflictAction: "uniquify" });
@@ -52,5 +69,5 @@ export function createSequenceService(api, publish, processImage) {
     }
   }
 
-  return { run, releaseDownload };
+  return { run, cancel, releaseDownload };
 }
