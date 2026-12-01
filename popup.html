@@ -32,13 +32,14 @@
     <h2>コマ送り画像</h2>
     <div class="sequence-settings">
       <label>撮影時間<select id="sequence-seconds"><option value="1">1秒</option><option value="2">2秒</option><option value="3" selected>3秒</option><option value="5">5秒</option><option value="10">10秒</option><option value="30">30秒</option><option value="60">1分</option><option value="120">2分</option><option value="180">3分</option><option value="300">5分</option><option value="600">10分</option></select></label>
-      <label>コマ数 / 秒<select id="sequence-fps"><option value="2">2fps</option><option value="5">5fps</option><option value="10" selected>10fps</option></select></label>
-      <label>画像形式<select id="sequence-format"><option value="webp">WebP（軽量）</option><option value="png">PNG（可逆）</option></select></label>
+      <label>コマ数 / 秒<select id="sequence-fps"><option value="2">2fps</option><option value="5">5fps</option><option value="10" selected>10fps</option><option value="30">30fps</option></select></label>
+      <label>保存形式<select id="sequence-format"><option value="webp">ZIP（連番WebP）</option><option value="png">ZIP（連番PNG）</option><option value="gif">GIF</option><option value="animated-webp">アニメーションWebP</option><option value="mp4">MP4（無音）</option></select></label>
       <label>最大幅<select id="sequence-width"><option value="960">960px</option><option value="1280" selected>1280px</option><option value="1920">1920px</option></select></label>
     </div>
     <button id="sequence-start" class="capture"><span class="label">2秒後に連続撮影</span><kbd id="capture-sequence-key">…</kbd></button>
     <button id="sequence-stop" hidden>途中で停止して保存</button>
-    <p class="note">連番画像＋時刻付き一覧を1つのZIPに保存します。開始後はこのメニューが閉じ、ページを操作できます。</p>
+    <p class="note">撮影中もページを操作できます。ZIPには連番画像と時刻付き一覧が入ります。</p>
+    <a class="link" href="sequence-converter.html" target="_blank" rel="noopener">撮影済みのZIPを変換</a>
     <h2>タブの音声</h2>
     <button id="audio-start" class="capture"><span class="label">録音開始</span><span class="description">WebM音声</span></button>
     <button id="audio-stop" hidden>録音を停止して保存</button>

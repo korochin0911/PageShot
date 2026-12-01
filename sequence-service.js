@@ -1,5 +1,5 @@
 import { filenameFor } from "./capture.js";
-import { sequenceOptions } from "./sequence.js";
+import { SEQUENCE_OUTPUTS, sequenceOptions } from "./sequence.js";
 
 export function createSequenceService(api, publish, processImage) {
   async function releaseDownload(id) {
@@ -29,7 +29,8 @@ export function createSequenceService(api, publish, processImage) {
         return { ok: true, cancelled: true };
       }
       archiveUrl = result.url;
-      const filename = filenameFor("sequence").replace(/\.png$/, ".zip");
+      const output = SEQUENCE_OUTPUTS[options.format];
+      const filename = filenameFor("sequence").replace(/\.png$/, "." + output.extension);
       downloadId = await api.downloads.download({ url: archiveUrl, filename, saveAs: false, conflictAction: "uniquify" });
       await api.storage.session.set({ [`sequenceDownload-${downloadId}`]: archiveUrl });
       // A small archive can finish before storage.set or the downloads listener runs.
@@ -37,7 +38,7 @@ export function createSequenceService(api, publish, processImage) {
       if (download && download.state !== "in_progress") await releaseDownload(downloadId);
       await publish({
         state: "started", mode: "sequence",
-        message: `${result.frameCount}コマと時刻付き一覧のZIP保存を開始しました。${result.stopReason === "stream-ended" ? "\nタブの共有終了までの画像を保存しました。" : ""}\n${filename}`
+        message: `${result.frameCount}コマの${output.label}の保存を開始しました。${result.stopReason === "stream-ended" ? "\nタブの共有終了までの画像を保存しました。" : ""}\n${filename}`
       });
       return { ok: true, downloadId, filename };
     } catch (error) {

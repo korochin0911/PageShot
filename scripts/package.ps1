@@ -43,6 +43,14 @@ $packageFiles = @(
   "sequence.js",
   "sequence-service.js",
   "sequence-recorder.js",
+  "sequence-animation.js",
+  "sequence-import.js",
+  "sequence-converter.js",
+  "sequence-converter.html",
+  "vendor/gifenc/gifenc.js",
+  "vendor/gifenc/LICENSE.md",
+  "vendor/mp4-muxer/mp4-muxer.js",
+  "vendor/mp4-muxer/LICENSE",
   "zip.js",
   "image-analysis.js",
   "offscreen.html",
@@ -59,7 +67,9 @@ try {
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
       throw "パッケージ対象ファイルが見つかりません: $relativePath"
     }
-    Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $packageRoot $relativePath)
+    $destination = Join-Path $packageRoot $relativePath
+    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
+    Copy-Item -LiteralPath $sourcePath -Destination $destination
   }
 
   if (Test-Path -LiteralPath $archivePath) {

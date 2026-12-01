@@ -4,6 +4,9 @@ import { createExclusiveRunner, fittedSize, frameName, nextFrameAt, sequenceOpti
 import { createSequenceService } from "../sequence-service.js";
 import { crc32, makeZip } from "../zip.js";
 import { recordSequence, releaseSequence, stopSequence } from "../sequence-recorder.js";
+import { frameTimeline } from "../sequence-animation.js";
+import { readSequenceZip } from "../sequence-import.js";
+import { Muxer, ArrayBufferTarget } from "../vendor/mp4-muxer/mp4-muxer.js";
 
 async function unzipStored(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -31,7 +34,8 @@ async function unzipStored(blob) {
 test("options are bounded, aspect ratio is retained and late frames skip slots", () => {
   assert.deepEqual(sequenceOptions(), { seconds: 3, fps: 10, format: "webp", maxWidth: 1280 });
   assert.equal(sequenceOptions({ seconds: 600 }).seconds, 600);
-  for (const input of [{ seconds: 0 }, { seconds: 601 }, { fps: 60 }, { seconds: "3" }, { format: "gif" }, { maxWidth: Infinity }]) {
+  assert.equal(sequenceOptions({ fps: 30 }).fps, 30);
+  for (const input of [{ seconds: 0 }, { seconds: 601 }, { fps: 60 }, { seconds: "3" }, { format: "jpeg" }, { maxWidth: Infinity }]) {
     assert.throws(() => sequenceOptions(input));
   }
   assert.deepEqual(fittedSize(3840, 2160, 1280), { width: 1280, height: 720 });
@@ -180,6 +184,58 @@ test("slow encoder skips missed slots rather than faking 10fps", async () => {
       assert.deepEqual(metadata.frames.map((frame) => frame.elapsedMs), [0, 200, 400, 600, 800]);
     } finally { releaseSequence(result.url); }
   }, { encodingMs: 130 });
+});
+
+test("30fps capture ZIP can be imported with all original timestamps", async () => {
+  await recorderFixture(async () => {
+    const result = await recordSequence("stream", { fps: 30, seconds: 1, format: "png" }, {});
+    try {
+      const { frames, meta } = await readSequenceZip(await (await fetch(result.url)).blob());
+      assert.equal(frames.length, 30);
+      assert.equal(meta.fps, 30);
+      assert.equal(frames[0].blob.type, "image/png");
+      assert.deepEqual(frames.map(frame => frame.elapsedMs), meta.frames.map(frame => frame.elapsedMs));
+      const ticks = frameTimeline(frames, meta.durationActualMs, 0.1, 2);
+      assert.equal(ticks.at(-1).start + ticks.at(-1).duration, 100);
+    } finally { releaseSequence(result.url); }
+  });
+});
+
+test("an unrelated ZIP cannot be converted as a PageShot capture", async () => {
+  await assert.rejects(readSequenceZip(await makeZip([{ name: "test.txt", blob: "test" }])), /PageShot/);
+});
+
+test("animation downloads use the selected file extension", async () => {
+  for (const [format, extension] of [["gif", "gif"], ["animated-webp", "webp"], ["mp4", "mp4"]]) {
+    const f = serviceFixture();
+    const result = await f.service.run({ fps: 30, format });
+    assert.ok(result.ok);
+    assert.ok(result.filename.endsWith("." + extension));
+    assert.equal(f.calls.find(([name]) => name === "record-sequence")[1].options.format, format);
+  }
+});
+
+test("MP4 sample durations include the explicit final frame hold", () => {
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({ target, video: { codec: "avc", width: 64, height: 48 }, fastStart: "in-memory" });
+  const times = [0, 33, 189, 267].map(elapsedMs => ({ elapsedMs }));
+  for (const { start, duration } of frameTimeline(times, 430, 1000)) {
+    muxer.addVideoChunkRaw(new Uint8Array([1]), "key", start, duration, {
+      decoderConfig: { codec: "avc1.42002a", description: new Uint8Array([1, 66, 0, 42, 255, 224, 0]) }
+    });
+  }
+  muxer.finalize();
+  const file = Buffer.from(target.buffer);
+  const table = file.indexOf("stts");
+  assert.ok(table > 0);
+  let count = 0, duration = 0;
+  for (let i = 0; i < file.readUInt32BE(table + 8); i++) {
+    const n = file.readUInt32BE(table + 12 + 8 * i);
+    count += n;
+    duration += n * file.readUInt32BE(table + 16 + 8 * i);
+  }
+  assert.equal(count, 4);
+  assert.ok(Math.abs(duration / 57600 - 0.430) < 1 / 57600);
 });
 
 test("cancel during countdown stops capture without creating an archive", async () => {

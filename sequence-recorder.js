@@ -1,4 +1,5 @@
-import { fittedSize, frameName, nextFrameAt, sequenceOptions } from "./sequence.js";
+import { SEQUENCE_OUTPUTS, fittedSize, frameName, nextFrameAt, sequenceOptions } from "./sequence.js";
+import { generateAnimation } from "./sequence-animation.js";
 import { makeZip } from "./zip.js";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -51,6 +52,23 @@ async function contactSheets(frames) {
   return sheets;
 }
 
+async function sequenceArchive(frames, options, size, durationActualMs, stopReason, startedAt, page) {
+  const sheets = await contactSheets(frames);
+  const metadata = {
+    schemaVersion: 1, app: "Korochin PageShot", startedAt, page,
+    ...options, width: size.width, height: size.height, durationActualMs, stopReason,
+    frameCount: frames.length,
+    timing: "elapsedMs is the actual sampling time after capture began, not a guaranteed source-frame presentation time. Identical frames are retained. No audio.",
+    frames: frames.map(({ name, elapsedMs }) => ({ file: name, elapsedMs })),
+    sheets: sheets.map(({ name }) => name)
+  };
+  return makeZip([
+    ...frames.map(({ name, blob }) => ({ name, blob })), ...sheets,
+    { name: "manifest.json", blob: JSON.stringify(metadata, null, 2) },
+    { name: "README.txt", blob: "PageShot 連続撮影\nまず sheets/ の時刻付き一覧画像を見て、細部は frames/ の連番画像で確認してください。\nmanifest.json の elapsedMs は撮影開始から実際に画像を切り出した時刻です。10fps等は目標値で、負荷による間引き・同一画像の繰り返しがあり得ます。音声は含みません。\n" }
+  ]);
+}
+
 export async function recordSequence(streamId, input, page) {
   if (activeSession) throw new Error("連続撮影はすでに実行中です。");
   const options = sequenceOptions(input);
@@ -85,6 +103,7 @@ export async function recordSequence(streamId, input, page) {
     canvas.width = size.width;
     canvas.height = size.height;
     const context = canvas.getContext("2d", { alpha: false });
+    const frameFormat = ["webp", "animated-webp"].includes(options.format) ? "webp" : "png";
     const frames = [];
     let totalBytes = 0, lastReport = -1, nextAt = 0;
     await report("recording", `連続撮影中：0 / ${options.seconds}秒`);
@@ -93,7 +112,7 @@ export async function recordSequence(streamId, input, page) {
     while (!session.stopped && track.readyState !== "ended") {
       const elapsed = performance.now() - start;
       if (elapsed >= durationMs) break;
-      if (elapsed < nextAt) { await wait(Math.min(50, nextAt - elapsed)); continue; }
+      if (elapsed < nextAt) { await wait(Math.min(50, Math.ceil(nextAt - elapsed))); continue; }
       if (video.readyState < 2) { await wait(20); continue; }
       // Preserve aspect ratio if the user resizes the source tab during capture.
       const fit = fittedSize(video.videoWidth, video.videoHeight, size.width, size.height);
@@ -101,10 +120,10 @@ export async function recordSequence(streamId, input, page) {
       context.fillRect(0, 0, size.width, size.height);
       const elapsedMs = Math.round((performance.now() - start) * 1000) / 1000;
       context.drawImage(video, (size.width - fit.width) / 2, (size.height - fit.height) / 2, fit.width, fit.height);
-      const blob = await encode(canvas, options.format);
+      const blob = await encode(canvas, frameFormat);
       totalBytes += blob.size;
       if (totalBytes > 128 * 1024 * 1024) throw new Error("画像が128MBを超えました。時間・画像サイズを小さくして再試行してください。");
-      frames.push({ name: frameName(frames.length, elapsedMs, options.format), blob, elapsedMs });
+      frames.push({ name: frameName(frames.length, elapsedMs, frameFormat), blob, elapsedMs });
       const second = Math.floor(elapsedMs / 1000);
       if (second !== lastReport) {
         lastReport = second;
@@ -118,22 +137,18 @@ export async function recordSequence(streamId, input, page) {
     video.pause();
     video.srcObject = null;
     if (!frames.length) throw new Error("画像を取得できませんでした。タブを表示して再試行してください。");
-    await report("packaging", `${frames.length}コマの一覧画像とZIPを作成しています…`);
-    const sheets = await contactSheets(frames);
-    const metadata = {
-      schemaVersion: 1, app: "Korochin PageShot", startedAt, page,
-      ...options, width: size.width, height: size.height, durationActualMs, stopReason,
-      frameCount: frames.length,
-      timing: "elapsedMs is the actual sampling time after capture began, not a guaranteed source-frame presentation time. Identical frames are retained. No audio.",
-      frames: frames.map(({ name, elapsedMs }) => ({ file: name, elapsedMs })),
-      sheets: sheets.map(({ name }) => name)
-    };
-    const zip = await makeZip([
-      ...frames.map(({ name, blob }) => ({ name, blob })), ...sheets,
-      { name: "manifest.json", blob: JSON.stringify(metadata, null, 2) },
-      { name: "README.txt", blob: "PageShot 連続撮影\nまず sheets/ の時刻付き一覧画像を見て、細部は frames/ の連番画像で確認してください。\nmanifest.json の elapsedMs は撮影開始から実際に画像を切り出した時刻です。10fps等は目標値で、負荷による間引き・同一画像の繰り返しがあり得ます。音声は含みません。\n" }
-    ]);
-    const url = URL.createObjectURL(zip);
+    await report("packaging", `${frames.length}コマの${SEQUENCE_OUTPUTS[options.format].label}を作成しています…`);
+    const metadata = { ...size, fps: options.fps, durationActualMs };
+    let lastUpdate = performance.now();
+    function reportConversion(done, total) {
+      if (performance.now() - lastUpdate < 2000) return;
+      lastUpdate = performance.now();
+      return report("packaging", `${SEQUENCE_OUTPUTS[options.format].label}に変換中：${done} / ${total}コマ`);
+    }
+    const file = SEQUENCE_OUTPUTS[options.format].extension === "zip"
+      ? await sequenceArchive(frames, options, size, durationActualMs, stopReason, startedAt, page)
+      : await generateAnimation(options.format, frames, metadata, reportConversion);
+    const url = URL.createObjectURL(file);
     archives.add(url);
     return { url, frameCount: frames.length, stopReason };
   } finally {

@@ -1,9 +1,16 @@
 export const DEFAULT_SEQUENCE_OPTIONS = Object.freeze({ seconds: 3, fps: 10, format: "webp", maxWidth: 1280 });
+export const SEQUENCE_OUTPUTS = Object.freeze({
+  webp: { extension: "zip", label: "連番WebPのZIP" },
+  png: { extension: "zip", label: "連番PNGのZIP" },
+  gif: { extension: "gif", label: "GIF" },
+  "animated-webp": { extension: "webp", label: "アニメーションWebP" },
+  mp4: { extension: "mp4", label: "MP4" }
+});
 
 export function sequenceOptions(input = {}) {
   const options = { ...DEFAULT_SEQUENCE_OPTIONS, ...input };
   if (!Number.isInteger(options.seconds) || options.seconds < 1 || options.seconds > 600 ||
-      ![2, 5, 10].includes(options.fps) || !["webp", "png"].includes(options.format) ||
+      ![2, 5, 10, 30].includes(options.fps) || typeof options.format !== "string" || !Object.hasOwn(SEQUENCE_OUTPUTS, options.format) ||
       ![960, 1280, 1920].includes(options.maxWidth)) {
     throw new Error("連続撮影の設定が正しくありません。");
   }

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>コマ送りZIPの変換 · PageShot</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="sequence-converter.js"></script>
+</head>
+<body class="converter">
+  <main>
+    <h1>コマ送りZIPの変換</h1>
+    <form id="convert">
+      <label>PageShotで保存したZIP<input type="file" id="archive" accept=".zip" required></label>
+      <label>保存形式<select id="output"><option value="gif">GIF</option><option value="animated-webp">アニメーションWebP</option><option value="mp4">MP4（無音）</option></select></label>
+      <button class="capture" type="submit">変換する</button>
+    </form>
+    <p id="status" role="status">変換はこのタブ内で行います。</p>
+    <a id="save" hidden>変換したファイルを保存</a>
+  </main>
+</body>
+</html>

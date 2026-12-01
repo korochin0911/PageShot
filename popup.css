@@ -45,3 +45,7 @@ select:focus-visible, .capture-timer input:focus-visible { outline: 3px solid #1
   #audio-elapsed { color: #ffb7a9; }
   footer { border-color: #425b4a; }
 }
+.converter { width: min(100%, 560px); margin: 7vh auto; }
+.converter form { display: grid; gap: 18px; margin-top: 25px; }
+.converter label { display: grid; gap: 6px; }
+.converter [hidden] { display: none; }
