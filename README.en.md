@@ -94,7 +94,7 @@ Start by sharing the contact sheets with the AI, then add original frames when f
 
 Capture records the visible area of the starting tab or the visible portion of the selected element. The crop follows the element as it moves and skips frames while the element is offscreen. If the element is removed or the tab navigates, the frames already captured are saved. Audio, offscreen page content, and interaction logs are not included. WebP uses lossy compression at quality 0.82. PNG is lossless. Images retain their aspect ratio and are scaled down when they exceed the selected width or a height of 1920 px. Resizing the tab or element during capture may leave blank space within the fixed image dimensions.
 
-The frame rate is a target. Browser rendering and system load may cause missing or duplicate frames; these are not precise video frame timestamps. The extension does not capture overdue frames in a burst. Instead, `elapsedMs` in `manifest.json` records each frame's actual extraction time. Keep the target tab visible and do not minimize its window while capturing. If tab sharing ends, the frames already captured are saved. Capture ends with an error if sequential frame images exceed 128 MB, to protect memory usage.
+The frame rate is a target. Browser rendering and system load may cause missing or duplicate frames. The extension skips overdue frames and records each frame's actual extraction time in `elapsedMs` in `manifest.json`. Keep the target tab visible and its window open during capture. PageShot writes frames to private disk storage as it captures them. If sharing ends or frame images reach the 1 GiB (1,073,741,824 byte) limit, PageShot saves the frames that fit in the selected format. The limit applies to the captured frame images.
 
 ## Changing shortcuts
 
@@ -134,7 +134,7 @@ Chromium allows extensions to suggest default keys for up to four commands. As a
 | scripting | Run image and title clipboard API calls on the active page when using shortcuts |
 | storage | Keep operation results and references to ZIPs and audio being saved in session storage, and save frame sequence settings locally |
 
-`debugger` is a powerful permission, and the browser displays a warning during installation. It is used only for capture operations. The extension makes no requests to external servers, uses no analytics services, and has no persistent content scripts. Images are passed to the downloads API or the operating system's clipboard and are not saved in history storage. Frame sequence ZIPs and recorded audio are temporarily kept in memory until the download completes or is interrupted. Capture metadata in each ZIP includes the page title and URL.
+`debugger` is a powerful permission, and the browser displays a warning during installation. It is used only for capture operations. The extension makes no requests to external servers, uses no analytics services, and has no persistent content scripts. Images are passed to the downloads API or the operating system's clipboard and are not saved in history storage. PageShot deletes temporary capture files when a frame sequence download completes or is interrupted, or when capture is cancelled. Recorded audio is kept in memory until the download completes or is interrupted. Capture metadata in each ZIP includes the page title and URL.
 
 ## Verification
 
@@ -167,13 +167,13 @@ Generate a ZIP containing only the files needed to run the extension:
 npm.cmd run package
 ```
 
-The output is `dist/korochin-pageshot-v1.8.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
+The output is `dist/korochin-pageshot-v1.9.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
 
 On GitHub, pushing a tag whose version matches `manifest.json` runs tests and syntax checks, then automatically creates a release with the ZIP attached.
 
 ```powershell
-git tag v1.8.0
-git push origin v1.8.0
+git tag v1.9.0
+git push origin v1.9.0
 ```
 
 If the tag version does not match `manifest.json`, the workflow fails to prevent an incorrect release. Before the next release, update `manifest.json` and `package.json` to the same version.

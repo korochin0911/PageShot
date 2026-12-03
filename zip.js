@@ -12,11 +12,17 @@ export function crc32(bytes) {
 }
 
 export async function makeZip(entries, signal) {
-  if (entries.length > 65535) throw new Error("ZIPのファイル数が多すぎます。");
-  const locals = [], directories = [];
+  const parts = [];
+  await writeZip(entries, (part) => { parts.push(part); }, signal);
+  return new Blob(parts, { type: "application/zip" });
+}
+
+export async function writeZip(entries, write, signal) {
+  const directories = [];
   let offset = 0, directorySize = 0;
-  for (const entry of entries) {
+  for await (const entry of entries) {
     signal?.throwIfAborted();
+    if (directories.length === 65535) throw new Error("ZIPのファイル数が多すぎます。");
     if (!/^[a-zA-Z0-9_./-]+$/.test(entry.name) || entry.name.startsWith("/") || entry.name.split("/").includes("..")) {
       throw new Error("ZIPのファイル名が正しくありません。");
     }
@@ -37,7 +43,7 @@ export async function makeZip(entries, signal) {
     l.setUint32(22, bytes.length, true);
     l.setUint16(26, name.length, true);
     local.set(name, 30);
-    locals.push(local, blob);
+    await write(new Blob([local, blob]));
 
     const directory = new Uint8Array(46 + name.length);
     const d = new DataView(directory.buffer);
@@ -59,9 +65,10 @@ export async function makeZip(entries, signal) {
   const end = new Uint8Array(22);
   const e = new DataView(end.buffer);
   e.setUint32(0, 0x06054b50, true);
-  e.setUint16(8, entries.length, true);
-  e.setUint16(10, entries.length, true);
+  e.setUint16(8, directories.length, true);
+  e.setUint16(10, directories.length, true);
   e.setUint32(12, directorySize, true);
   e.setUint32(16, offset, true);
-  return new Blob([...locals, ...directories, end], { type: "application/zip" });
+  signal?.throwIfAborted();
+  await write(new Blob([...directories, end]));
 }

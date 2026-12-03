@@ -1,4 +1,5 @@
 export const DEFAULT_SEQUENCE_OPTIONS = Object.freeze({ seconds: 3, fps: 10, format: "webp", maxWidth: 1280 });
+export const SEQUENCE_FRAME_LIMIT = 1024 ** 3;
 export const SEQUENCE_OUTPUTS = Object.freeze({
   webp: { extension: "zip", label: "連番WebPのZIP" },
   png: { extension: "zip", label: "連番PNGのZIP" },

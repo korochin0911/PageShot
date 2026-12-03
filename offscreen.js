@@ -1,11 +1,12 @@
 import { bandsAreRepeated, repetitionBands, repetitionOffsets } from "./image-analysis.js";
-import { cancelSequence, recordSequence, releaseSequence, stopSequence } from "./sequence-recorder.js";
+import { cancelSequence, openConvertedSequence, recordSequence, releaseSequence, stopSequence } from "./sequence-recorder.js";
 import { createAudioRecorder } from "./audio-recorder.js";
 
 const audio = createAudioRecorder({
   report: (status) => chrome.runtime.sendMessage({ target: "audio-status", status }),
   onResult: (result) => chrome.runtime.sendMessage({ target: "audio-result", result })
 });
+let sequenceId;
 
 async function loadImage(dataUrl) {
   const response = await fetch(dataUrl);
@@ -102,23 +103,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (["prepare-sequence", "stop-sequence", "cancel-sequence", "release-sequence"].includes(message.type)) {
+  if (["prepare-sequence", "stop-sequence", "cancel-sequence"].includes(message.type)) {
     if (message.type === "stop-sequence") stopSequence();
     if (message.type === "cancel-sequence") cancelSequence();
-    if (message.type === "release-sequence") releaseSequence(message.url);
     sendResponse({ ok: true });
     return;
   }
-  if (message.type === "record-sequence") {
-    const measureElement = message.captureElement ? async () => {
-      const response = await chrome.runtime.sendMessage({ target: "sequence-element-region" });
-      return response?.region ?? null;
-    } : undefined;
-    recordSequence(message.streamId, message.options, message.page, measureElement).then(
+  if (message.type === "get-sequence-id") {
+    sendResponse({ ok: true, value: sequenceId });
+    return;
+  }
+  if (message.type === "open-converted-sequence") {
+    openConvertedSequence(message.workspace, message.format).then(
       (value) => sendResponse({ ok: true, value }),
       (error) => sendResponse({ ok: false, error: error?.message || String(error) })
     );
     return true;
+  }
+  if (message.type === "release-sequence") {
+    releaseSequence(message.url).then(
+      () => sendResponse({ ok: true }),
+      (error) => sendResponse({ ok: false, error: error?.message || String(error) })
+    );
+    return true;
+  }
+  if (message.type === "record-sequence") {
+    if (sequenceId) {
+      sendResponse({ ok: false, error: "連続撮影はすでに実行中です。" });
+      return;
+    }
+    sequenceId = message.id;
+    const measureElement = message.captureElement ? async () => {
+      const response = await chrome.runtime.sendMessage({ target: "sequence-element-region" });
+      return response?.region ?? null;
+    } : undefined;
+    async function capture() {
+      let result, error;
+      try { result = await recordSequence(message.streamId, message.options, message.page, measureElement); }
+      catch (cause) { error = cause?.message || String(cause); }
+      const response = await chrome.runtime.sendMessage({ target: "sequence-result", id: message.id, result, error }).catch(() => null);
+      if ((!response || response.ignored) && result?.url) await releaseSequence(result.url);
+    }
+    void capture().catch(console.error).finally(() => { sequenceId = undefined; });
+    sendResponse({ ok: true });
+    return;
   }
 
   const operation = message.type === "detect-repetition"

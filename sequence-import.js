@@ -1,3 +1,5 @@
+import { SEQUENCE_FRAME_LIMIT } from "./sequence.js";
+
 // PageShot writes STORE archives with a 22-byte end record and no comment.
 // Only read the directory into memory. Frame blobs refer to slices of the file.
 export async function readSequenceZip(file) {
@@ -35,7 +37,7 @@ export async function readSequenceZip(file) {
         !Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs < previous || elapsedMs > meta.durationActualMs + 1) throw invalid();
     previous = elapsedMs;
     bytes += blob.size;
-    if (bytes > 128 * 1024 * 1024) throw invalid();
+    if (bytes > SEQUENCE_FRAME_LIMIT) throw invalid();
     return { blob, elapsedMs };
   });
   return { frames, meta };

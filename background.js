@@ -72,6 +72,7 @@ const runExclusive = createExclusiveRunner();
 // of relying solely on an in-memory lock after the worker wakes up again.
 const exclusive = (operation) => runExclusive(async () => {
   const contexts = await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [chrome.runtime.getURL(OFFSCREEN_DOCUMENT)] });
+  if (await sequence.busy(contexts.length > 0)) return { ok: false, error: "連続撮影を処理中です。完了後に再試行してください。" };
   if (contexts.length && await processImage("get-audio-status", {})) {
     return { ok: false, error: "音声録音を処理中です。停止・保存後に再試行してください。" };
   }
@@ -180,12 +181,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     audio.save(message.result).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
+  if (fromOffscreen && message?.target === "sequence-result") {
+    sequence.save(message.id, message.result, message.error)
+      .then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
   if (fromOffscreen && ["sequence-status", "audio-status"].includes(message?.target)) {
     publishStatus(message.status).then(() => sendResponse({ ok: true }));
     return true;
   }
   if (fromOffscreen && message?.target === "sequence-element-region") {
     sequence.measureElement().then((region) => sendResponse({ region }));
+    return true;
+  }
+  if (sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("sequence-converter.html") &&
+      message?.type === "sequence-save-converted") {
+    sequence.saveConverted(message.workspace, message.format, message.sourceName)
+      .then(sendResponse, (error) => sendResponse({ ok: false, error: error?.message || String(error) }));
     return true;
   }
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html")) return;

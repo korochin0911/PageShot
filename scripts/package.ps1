@@ -41,6 +41,7 @@ $packageFiles = @(
   "audio-service.js",
   "webm-duration.js",
   "sequence.js",
+  "sequence-storage.js",
   "sequence-service.js",
   "sequence-recorder.js",
   "sequence-animation.js",

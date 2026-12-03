@@ -36,7 +36,7 @@ test("the screenshot timer holds the capture lock, can be cancelled, and only ca
       setBadgeBackgroundColor: async () => {},
       setTitle: async () => {}
     },
-    storage: { session: { set: async ({ captureStatus }) => {
+    storage: { session: { get: async () => ({}), set: async ({ captureStatus }) => {
       status = captureStatus;
       if (nextStatus?.state === status.state) nextStatus.resolve(status);
     } } },

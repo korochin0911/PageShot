@@ -1,10 +1,8 @@
 import { GIFEncoder, applyPalette, quantize } from "./vendor/gifenc/gifenc.js";
-import { ArrayBufferTarget, Muxer } from "./vendor/mp4-muxer/mp4-muxer.js";
+import { Muxer, StreamTarget } from "./vendor/mp4-muxer/mp4-muxer.js";
 
-const MAX_BYTES = 128 * 1024 * 1024;
-function checkSize(bytes) {
-  if (bytes > MAX_BYTES) throw new Error("変換結果が128 MiBを超えました。撮影時間または最大幅を小さくしてください。");
-}
+export const ANIMATION_TYPES = Object.freeze({ gif: "image/gif", "animated-webp": "image/webp", mp4: "video/mp4" });
+const WEBP_HEADER_SIZE = 44;
 
 // Boundaries are rounded cumulatively. Independent rounding of 30 GIF
 // delays per second would lose a tenth of a second every second.
@@ -58,7 +56,7 @@ async function webpFrame(blob, width, height, duration) {
   return { chunk: riffChunk("ANMF", [header, ...parts]), alpha };
 }
 
-async function mp4Encoder(canvas, fps) {
+async function mp4Encoder(canvas, fps, frameCount, output) {
   if (!globalThis.VideoEncoder) throw new Error("このブラウザではMP4を生成できません。");
   const { width, height } = canvas;
   const level = width * height > 1920 * 1088 ? "33" : "2a";
@@ -72,15 +70,26 @@ async function mp4Encoder(canvas, fps) {
     if ((await VideoEncoder.isConfigSupported(candidate)).supported) { config = candidate; break; }
   }
   if (!config) throw new Error("この環境ではH.264またはVP9のMP4エンコーダーを利用できません。");
-  const target = new ArrayBufferTarget();
-  const muxer = new Muxer({ target, video: { codec: config.avc ? "avc" : "vp9", width, height }, fastStart: "in-memory" });
-  let error, bytes = 0, lastKey = -Infinity;
+  let error, lastKey = -Infinity;
+  let writes = Promise.resolve();
+  const target = new StreamTarget({
+    chunked: true,
+    chunkSize: 1024 * 1024,
+    onData(data, position) {
+      writes = writes.then(() => {
+        if (!error) return output.write(data, position);
+      }).catch((cause) => { error ??= cause; });
+    }
+  });
+  const muxer = new Muxer({
+    target, video: { codec: config.avc ? "avc" : "vp9", width, height },
+    fastStart: { expectedVideoChunks: frameCount }
+  });
   const durations = new Map();
   const encoder = new VideoEncoder({
     output(chunk, meta) {
       try {
-        bytes += chunk.byteLength;
-        checkSize(bytes);
+        if (error) return;
         const data = new Uint8Array(chunk.byteLength);
         chunk.copyTo(data);
         muxer.addVideoChunkRaw(data, chunk.type, chunk.timestamp, durations.get(chunk.timestamp), meta);
@@ -93,13 +102,14 @@ async function mp4Encoder(canvas, fps) {
   catch (cause) { if (encoder.state !== "closed") encoder.close(); throw cause; }
   return {
     async add({ start, duration }) {
+      await writes;
       if (error) throw error;
       const frame = new VideoFrame(canvas, { timestamp: start, duration });
       const keyFrame = start - lastKey >= 2_000_000;
       if (keyFrame) lastKey = start;
       durations.set(start, duration);
       try { encoder.encode(frame, { keyFrame }); } finally { frame.close(); }
-      if (encoder.encodeQueueSize >= 8) await encoder.flush();
+      if (durations.size >= 8) await encoder.flush();
     },
     async finish() {
       if (error) throw error;
@@ -107,14 +117,19 @@ async function mp4Encoder(canvas, fps) {
       if (error) throw error;
       if (durations.size) throw new Error("一部のコマをMP4に変換できませんでした。");
       muxer.finalize();
-      return new Blob([target.buffer], { type: "video/mp4" });
+      await writes;
+      if (error) throw error;
     },
-    close() { if (encoder.state !== "closed") encoder.close(); }
+    async close() {
+      if (encoder.state !== "closed") encoder.close();
+      await writes;
+    }
   };
 }
 
-export async function generateAnimation(format, frames, { width, height, fps, durationActualMs }, progress, signal) {
-  if (!frames.length || !["gif", "animated-webp", "mp4"].includes(format)) throw new Error("変換形式または連番画像が無効です。");
+export async function generateAnimation(format, frames, { width, height, fps, durationActualMs }, workspace, progress, signal) {
+  if (!frames.length || !Object.hasOwn(ANIMATION_TYPES, format)) throw new Error("変換形式または連番画像が無効です。");
+  const output = await workspace.open("animation", ANIMATION_TYPES[format]);
   const canvas = document.createElement("canvas");
   const isMp4 = format === "mp4", isGif = format === "gif";
   canvas.width = width + (isMp4 ? width % 2 : 0);
@@ -122,10 +137,10 @@ export async function generateAnimation(format, frames, { width, height, fps, du
   const context = canvas.getContext("2d", { alpha: false, willReadFrequently: isGif });
   const timeline = frameTimeline(frames, durationActualMs, isMp4 ? 1000 : isGif ? 0.1 : 1, isGif ? 2 : 1);
   const gif = isGif ? GIFEncoder() : null;
-  const mp4 = isMp4 ? await mp4Encoder(canvas, fps) : null;
-  const chunks = [];
-  let hasAlpha = false, bytes = 0;
+  const mp4 = isMp4 ? await mp4Encoder(canvas, fps, frames.length, output) : null;
+  let hasAlpha = false, bytes = WEBP_HEADER_SIZE;
   try {
+    if (!gif && !mp4) await output.write(new Uint8Array(WEBP_HEADER_SIZE));
     for (let i = 0; i < frames.length; i++) {
       signal?.throwIfAborted();
       const { blob } = frames[i];
@@ -140,26 +155,33 @@ export async function generateAnimation(format, frames, { width, height, fps, du
         const { data } = context.getImageData(0, 0, width, height);
         const palette = quantize(data, 256);
         gif.writeFrame(applyPalette(data, palette), width, height, { palette, delay: timeline[i].duration * 10, repeat: 0 });
-        checkSize(gif.bytesView().length);
+        await output.write(gif.bytesView());
+        gif.stream.reset();
       } else {
         const webp = blob.type === "image/webp" ? blob : await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.82));
         if (webp?.type !== "image/webp") throw new Error("WebP画像に変換できませんでした。");
         const frame = await webpFrame(webp, width, height, timeline[i].duration);
         hasAlpha ||= frame.alpha;
-        chunks.push(frame.chunk);
         bytes += frame.chunk.size;
-        checkSize(bytes);
+        if (bytes - 8 > 0xffffffff) throw new Error("アニメーションWebPが形式のサイズ上限を超えました。");
+        await output.write(frame.chunk);
       }
       if (progress) await progress(i + 1, frames.length);
     }
     signal?.throwIfAborted();
-    if (mp4) return await mp4.finish();
-    if (gif) { gif.finish(); return new Blob([gif.bytesView()], { type: "image/gif" }); }
-    const vp8x = new Uint8Array(10);
-    vp8x[0] = hasAlpha ? 0x12 : 0x02;
-    setUint24(vp8x, 4, width - 1);
-    setUint24(vp8x, 7, height - 1);
-    const riff = riffChunk("RIFF", ["WEBP", riffChunk("VP8X", [vp8x]), riffChunk("ANIM", [new Uint8Array(6)]), ...chunks]);
-    return new Blob([riff], { type: "image/webp" });
-  } finally { mp4?.close(); }
+    if (mp4) await mp4.finish();
+    else if (gif) {
+      gif.finish();
+      await output.write(gif.bytesView());
+    } else {
+      const length = new DataView(new ArrayBuffer(4));
+      length.setUint32(0, bytes - 8, true);
+      const vp8x = new Uint8Array(10);
+      vp8x[0] = hasAlpha ? 0x12 : 0x02;
+      setUint24(vp8x, 4, width - 1);
+      setUint24(vp8x, 7, height - 1);
+      await output.write(new Blob(["RIFF", length.buffer, "WEBP", riffChunk("VP8X", [vp8x]), riffChunk("ANIM", [new Uint8Array(6)])]), 0);
+    }
+    return await output.finish();
+  } finally { await mp4?.close(); }
 }

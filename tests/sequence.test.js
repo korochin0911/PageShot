@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createExclusiveRunner, fittedSize, frameName, nextFrameAt, sequenceOptions } from "../sequence.js";
+import { createExclusiveRunner, fittedSize, frameName, nextFrameAt, SEQUENCE_FRAME_LIMIT, sequenceOptions } from "../sequence.js";
 import { createSequenceService } from "../sequence-service.js";
 import { crc32, makeZip } from "../zip.js";
 import { cancelSequence, recordSequence, releaseSequence, stopSequence } from "../sequence-recorder.js";
@@ -69,7 +69,7 @@ test("capture lock excludes other operations and releases after an exception", a
   assert.equal(await run(() => 42), 42);
 });
 
-function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress", onRecord, selection } = {}) {
+function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress", onRecord, selection, stopReason = "duration" } = {}) {
   const data = {}, statuses = [], calls = [];
   const api = {
     tabs: { query: async () => [{ id: 42, title: "Example", url: "https://example.com/" }] },
@@ -86,24 +86,29 @@ function serviceFixture({ cancel = false, failDownload = false, downloadState = 
     },
     storage: { session: {
       get: async (key) => ({ [key]: data[key] }),
-      set: async (value) => Object.assign(data, value),
+      set: async (value) => Object.assign(data, structuredClone(value)),
       remove: async (key) => { delete data[key]; }
     } }
   };
   const process = async (type, payload) => {
     calls.push([type, payload]);
-    if (type === "record-sequence") {
-      await onRecord?.();
-      return cancel ? { cancelled: true } : { url: "blob:archive", frameCount: 30, stopReason: "duration" };
-    }
+    if (type === "record-sequence") await onRecord?.();
+    if (type === "get-sequence-id") return calls.find(([name]) => name === "record-sequence")?.[1].id;
   };
-  const service = createSequenceService(api, async (status) => statuses.push(status), process);
-  return { service, data, statuses, calls };
+  const createService = () => createSequenceService(api, async (status) => statuses.push(status), process);
+  const service = createService();
+  const complete = (owner = service) => owner.save(data.activeSequence.id,
+    cancel ? { cancelled: true } : { url: "blob:archive", frameCount: 30, stopReason });
+  const run = async (...args) => {
+    const result = await service.run(...args);
+    return result.ok && !result.cancelled ? complete() : result;
+  };
+  return { service, createService, complete, run, data, statuses, calls };
 }
 
 test("stream is bound to the selected tab; archive lives until download ends", async () => {
   const f = serviceFixture();
-  assert.equal((await f.service.run({})).ok, true);
+  assert.equal((await f.run({})).ok, true);
   assert.deepEqual(f.calls.find(([type]) => type === "stream")[1], { targetTabId: 42 });
   assert.ok(f.calls.findIndex(([type]) => type === "prepare-sequence") < f.calls.findIndex(([type]) => type === "stream"));
   assert.match(f.calls.find(([type]) => type === "download")[1].filename, /^screenshots\/screenshot-sequence-.*\.zip$/);
@@ -116,20 +121,20 @@ test("stream is bound to the selected tab; archive lives until download ends", a
 
 test("download race and download errors release URLs; countdown cancellation saves nothing", async () => {
   const fast = serviceFixture({ downloadState: "complete" });
-  await fast.service.run({});
+  await fast.run({});
   assert.equal(fast.data["sequenceDownload-7"], undefined);
   const failed = serviceFixture({ failDownload: true });
-  assert.equal((await failed.service.run({})).ok, false);
+  assert.equal((await failed.run({})).ok, false);
   assert.equal(failed.statuses.at(-1).state, "error");
   assert.ok(failed.calls.some(([type]) => type === "release-sequence"));
   const cancelled = serviceFixture({ cancel: true });
-  assert.equal((await cancelled.service.run({})).cancelled, true);
+  assert.equal((await cancelled.run({})).cancelled, true);
   assert.ok(!cancelled.calls.some(([type]) => type === "download"));
 });
 
 test("cancelling as the output becomes ready releases it without starting a download", async () => {
   const f = serviceFixture({ onRecord: () => f.service.cancel() });
-  assert.deepEqual(await f.service.run({}), { ok: true, cancelled: true });
+  assert.deepEqual(await f.run({}), { ok: true, cancelled: true });
   assert.ok(f.calls.some(([type]) => type === "cancel-sequence"));
   assert.ok(!f.calls.some(([type]) => type === "download"));
   assert.deepEqual(f.calls.at(-1), ["release-sequence", { url: "blob:archive" }]);
@@ -141,7 +146,7 @@ test("element capture selects before requesting a stream and measures and releas
     selection: { result: true, documentId: "original" },
     onRecord: async () => assert.deepEqual(await f.service.measureElement(), { width: 100, height: 80 })
   });
-  assert.equal((await f.service.run({}, undefined, true)).ok, true);
+  assert.equal((await f.run({}, undefined, true)).ok, true);
   assert.deepEqual(f.calls.map(([type]) => type), [
     "selectScroller", "prepare-sequence", "stream", "record-sequence", "measureSequenceElement", "download", "releaseSequenceElement"
   ]);
@@ -155,11 +160,74 @@ test("element capture selects before requesting a stream and measures and releas
 
 test("cancelling element selection never requests a stream or starts a download", async () => {
   const f = serviceFixture({ selection: { result: false, documentId: "original" } });
-  assert.deepEqual(await f.service.run({}, undefined, true), { ok: true, cancelled: true });
+  assert.deepEqual(await f.run({}, undefined, true), { ok: true, cancelled: true });
   assert.deepEqual(f.calls.map(([type]) => type), ["selectScroller"]);
 });
 
-async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false } = {}) {
+test("a restarted worker can save a size-limited recording and clear its active state", async () => {
+  const f = serviceFixture({ stopReason: "size-limit" });
+  assert.deepEqual(await f.service.run({}), { ok: true });
+  const restarted = f.createService();
+  assert.equal(await restarted.busy(true), true);
+  assert.equal((await f.complete(restarted)).ok, true);
+  assert.match(f.statuses.at(-1).message, /1GB.*保存/);
+  assert.equal(await restarted.busy(true), false);
+  assert.equal(f.data.activeSequence, undefined);
+});
+
+function storageFixture() {
+  const writes = [];
+  const holders = new Map();
+  function directory() {
+    const entries = new Map();
+    return {
+      entries,
+      keys: () => entries.keys(),
+      async getDirectoryHandle(name, { create } = {}) {
+        if (create && !entries.has(name)) entries.set(name, directory());
+        return entries.get(name);
+      },
+      async removeEntry(name) { entries.delete(name); },
+      async getFileHandle(name) {
+        let content;
+        return {
+          async createWritable() {
+            let bytes = new Uint8Array(), offset = 0;
+            return {
+              async write(input) {
+                const data = input.type === "write" ? input.data : input;
+                if (input.type === "write") offset = input.position;
+                const chunk = new Uint8Array(await new Blob([data]).arrayBuffer());
+                if (offset + chunk.length > bytes.length) {
+                  const resized = new Uint8Array(offset + chunk.length);
+                  resized.set(bytes);
+                  bytes = resized;
+                }
+                bytes.set(chunk, offset);
+                offset += chunk.length;
+                writes.push({ name, length: chunk.length });
+              },
+              async close() { content = new Blob([bytes]); entries.set(name, content); },
+              async abort() {}
+            };
+          },
+          async getFile() { return content ?? entries.get(name); }
+        };
+      }
+    };
+  }
+  const root = directory();
+  const locks = { async request(name, options, callback) {
+    const count = holders.get(name) ?? 0;
+    if (options.ifAvailable && count) return callback(null);
+    holders.set(name, count + 1);
+    try { return await callback({ name }); }
+    finally { holders.set(name, holders.get(name) - 1); }
+  } };
+  return { storage: { getDirectory: async () => root }, locks, writes, root };
+}
+
+async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false, frameSizes = [] } = {}) {
   let now = 0, stopped = 0, removed = false;
   const statuses = [], labels = [], crops = [];
   const track = { readyState: "live", stop() { stopped++; this.readyState = "ended"; } };
@@ -177,7 +245,12 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
     queueMicrotask(callback);
     return 0;
   });
-  replace("navigator", { mediaDevices: { getUserMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }) } });
+  const disk = storageFixture();
+  let encodedFrames = 0;
+  replace("navigator", {
+    storage: disk.storage, locks: disk.locks,
+    mediaDevices: { getUserMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }) }
+  });
   replace("document", {
     body: { append() {} },
     createElement: (tag) => tag === "video" ? video : {
@@ -186,7 +259,13 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
         drawImage: (source, ...args) => { if (source === video) crops.push(args); },
         fillText: (text) => labels.push(text)
       }),
-      toBlob: (callback, type) => { now += encodingMs; callback(encodeFailure ? null : new Blob(["image"], { type })); }
+      toBlob: (callback, type) => {
+        now += encodingMs;
+        const blob = new Blob(["image"], { type });
+        const size = frameSizes[encodedFrames++];
+        if (size !== undefined) Object.defineProperty(blob, "size", { value: size });
+        callback(encodeFailure ? null : blob);
+      }
     }
   });
   replace("createImageBitmap", async () => {
@@ -194,7 +273,7 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
     return { width: 1280, height: 720, close() {} };
   });
   replace("chrome", { runtime: { sendMessage: async ({ status }) => { statuses.push(status); onStatus(status); } } });
-  try { await run({ statuses, labels, crops }); }
+  try { await run({ statuses, labels, crops, disk }); }
   finally {
     for (const [name, descriptor] of original) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -202,6 +281,7 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
     }
     assert.ok(stopped > 0, "capture track must be stopped on all paths");
     assert.ok(removed, "video element must be removed");
+    assert.equal(disk.root.entries.get("pageshot-sequences")?.entries.size, 0, "temporary files must be removed");
   }
 }
 
@@ -219,8 +299,28 @@ test("3-second capture produces 30 ordered frames, 3 labelled sheets and real ti
       assert.equal(metadata.height, 720);
       assert.equal(labels.length, 30);
       assert.match(labels[10], /#0011.*1\.000 s/);
-    } finally { releaseSequence(result.url); }
+    } finally { await releaseSequence(result.url); }
   });
+});
+
+test("disk capture saves all frames that fit at and just below the 1 GiB boundary", async () => {
+  assert.equal(SEQUENCE_FRAME_LIMIT, 1_073_741_824);
+  for (const lastSize of [SEQUENCE_FRAME_LIMIT - 5, SEQUENCE_FRAME_LIMIT - 4]) {
+    await recorderFixture(async ({ disk }) => {
+      const expected = lastSize === SEQUENCE_FRAME_LIMIT - 5 ? 2 : 1;
+      const result = await recordSequence("stream", {}, {});
+      try {
+        const { frames, meta } = await readSequenceZip(await (await fetch(result.url)).blob());
+        assert.equal(result.stopReason, "size-limit");
+        assert.equal(meta.stopReason, "size-limit");
+        assert.equal(result.frameCount, expected);
+        assert.equal(frames.length, expected);
+        assert.equal(disk.writes.filter(({ name }) => name === "frames").length, expected);
+        assert.ok(disk.writes.filter(({ name }) => name === "result.zip").length > expected);
+        for (const frame of frames) assert.equal(await frame.blob.text(), "image");
+      } finally { await releaseSequence(result.url); }
+    }, { frameSizes: [5, lastSize] });
+  }
 });
 
 test("element frames follow the current bounds, skip offscreen samples and stop when the element is removed", async () => {
@@ -242,7 +342,7 @@ test("element frames follow the current bounds, skip offscreen samples and stop 
         [200, 40, 400, 240, 0, 0, 400, 240],
         [360, 20, 400, 200, 0, 20, 400, 200]
       ]);
-    } finally { releaseSequence(result.url); }
+    } finally { await releaseSequence(result.url); }
   });
 });
 
@@ -252,7 +352,7 @@ test("element coordinates account for padding around the viewport in the video",
     const result = await recordSequence("stream", { seconds: 1 }, {}, async () => region);
     try {
       assert.deepEqual(crops[0], [200, 140, 400, 200, 0, 0, 400, 200]);
-    } finally { releaseSequence(result.url); }
+    } finally { await releaseSequence(result.url); }
   });
 });
 
@@ -263,7 +363,7 @@ test("slow encoder skips missed slots rather than faking 10fps", async () => {
       const entries = await unzipStored(await (await fetch(result.url)).blob());
       const metadata = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
       assert.deepEqual(metadata.frames.map((frame) => frame.elapsedMs), [0, 200, 400, 600, 800]);
-    } finally { releaseSequence(result.url); }
+    } finally { await releaseSequence(result.url); }
   }, { encodingMs: 130 });
 });
 
@@ -278,7 +378,7 @@ test("30fps capture ZIP can be imported with all original timestamps", async () 
       assert.deepEqual(frames.map(frame => frame.elapsedMs), meta.frames.map(frame => frame.elapsedMs));
       const ticks = frameTimeline(frames, meta.durationActualMs, 0.1, 2);
       assert.equal(ticks.at(-1).start + ticks.at(-1).duration, 100);
-    } finally { releaseSequence(result.url); }
+    } finally { await releaseSequence(result.url); }
   });
 });
 
@@ -289,7 +389,7 @@ test("an unrelated ZIP cannot be converted as a PageShot capture", async () => {
 test("animation downloads use the selected file extension", async () => {
   for (const [format, extension] of [["gif", "gif"], ["animated-webp", "webp"], ["mp4", "mp4"]]) {
     const f = serviceFixture();
-    const result = await f.service.run({ fps: 30, format });
+    const result = await f.run({ fps: 30, format });
     assert.ok(result.ok);
     assert.ok(result.filename.endsWith("." + extension));
     assert.equal(f.calls.find(([name]) => name === "record-sequence")[1].options.format, format);
@@ -347,7 +447,7 @@ test("stop during recording saves a partial archive; failed encoding releases ca
     const result = await recordSequence("stream", {}, {});
     assert.equal(result.stopReason, "user");
     assert.equal(result.frameCount, 1);
-    releaseSequence(result.url);
+    await releaseSequence(result.url);
   }, { onStatus: (status) => { if (status.state === "recording" && status.message.includes("コマ")) stopSequence(); } });
   await recorderFixture(async () => {
     await assert.rejects(recordSequence("stream", {}, {}), /変換/);

@@ -1,10 +1,11 @@
-import { SEQUENCE_OUTPUTS, fittedSize, frameName, nextFrameAt, sequenceOptions } from "./sequence.js";
-import { generateAnimation } from "./sequence-animation.js";
-import { makeZip } from "./zip.js";
+import { SEQUENCE_FRAME_LIMIT, SEQUENCE_OUTPUTS, fittedSize, frameName, nextFrameAt, sequenceOptions } from "./sequence.js";
+import { ANIMATION_TYPES, generateAnimation } from "./sequence-animation.js";
+import { createSequenceWorkspace, holdSequenceWorkspace } from "./sequence-storage.js";
+import { writeZip } from "./zip.js";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let activeSession;
-const archives = new Set();
+const archives = new Map();
 
 export function stopSequence() {
   if (activeSession?.recording) activeSession.stopped = true;
@@ -14,8 +15,29 @@ export function cancelSequence() {
   activeSession?.controller.abort();
 }
 
-export function releaseSequence(url) {
-  if (archives.delete(url)) URL.revokeObjectURL(url);
+export async function releaseSequence(url) {
+  const workspace = archives.get(url);
+  if (!workspace) return;
+  archives.delete(url);
+  URL.revokeObjectURL(url);
+  await workspace.dispose();
+}
+
+function registerOutput(file, workspace) {
+  const url = URL.createObjectURL(file);
+  archives.set(url, workspace);
+  return url;
+}
+
+export async function openConvertedSequence(name, format) {
+  if (!Object.hasOwn(ANIMATION_TYPES, format)) throw new Error("変換形式が無効です。");
+  const workspace = await holdSequenceWorkspace(name);
+  try {
+    return registerOutput(await workspace.read("animation", ANIMATION_TYPES[format]), workspace);
+  } catch (error) {
+    await workspace.dispose().catch(console.error);
+    throw error;
+  }
 }
 
 async function report(state, message) {
@@ -28,8 +50,7 @@ async function encode(canvas, format) {
   return blob;
 }
 
-async function contactSheets(frames, signal) {
-  const sheets = [];
+async function* contactSheets(frames, signal) {
   const cellWidth = 480, pictureHeight = 300, labelHeight = 28;
   for (let start = 0; start < frames.length; start += 10) {
     const batch = frames.slice(start, start + 10);
@@ -52,27 +73,29 @@ async function contactSheets(frames, signal) {
         context.fillText(`#${String(start + index + 1).padStart(4, "0")}   ${(frame.elapsedMs / 1000).toFixed(3)} s`, x + 10, y + pictureHeight + 19);
       } finally { image.close(); }
     }
-    sheets.push({ name: `sheets/sheet-${String(sheets.length + 1).padStart(3, "0")}.webp`, blob: await encode(canvas, "webp") });
+    const blob = await encode(canvas, "webp");
     signal.throwIfAborted();
+    yield { name: `sheets/sheet-${String(start / 10 + 1).padStart(3, "0")}.webp`, blob };
   }
-  return sheets;
 }
 
-async function sequenceArchive(frames, options, size, durationActualMs, stopReason, startedAt, page, signal) {
-  const sheets = await contactSheets(frames, signal);
+async function* sequenceEntries(frames, options, size, durationActualMs, stopReason, startedAt, page, signal) {
+  yield* frames;
+  const sheetNames = [];
+  for await (const sheet of contactSheets(frames, signal)) {
+    sheetNames.push(sheet.name);
+    yield sheet;
+  }
   const metadata = {
     schemaVersion: 1, app: "Korochin PageShot", startedAt, page,
     ...options, width: size.width, height: size.height, durationActualMs, stopReason,
     frameCount: frames.length,
     timing: "elapsedMs is the actual sampling time after capture began, not a guaranteed source-frame presentation time. Identical frames are retained. No audio.",
     frames: frames.map(({ name, elapsedMs }) => ({ file: name, elapsedMs })),
-    sheets: sheets.map(({ name }) => name)
+    sheets: sheetNames
   };
-  return makeZip([
-    ...frames.map(({ name, blob }) => ({ name, blob })), ...sheets,
-    { name: "manifest.json", blob: JSON.stringify(metadata, null, 2) },
-    { name: "README.txt", blob: "PageShot 連続撮影\nまず sheets/ の時刻付き一覧画像を見て、細部は frames/ の連番画像で確認してください。\nmanifest.json の elapsedMs は撮影開始から実際に画像を切り出した時刻です。10fps等は目標値で、負荷による間引き・同一画像の繰り返しがあり得ます。音声は含みません。\n" }
-  ], signal);
+  yield { name: "manifest.json", blob: JSON.stringify(metadata, null, 2) };
+  yield { name: "README.txt", blob: "PageShot 連続撮影\nまず sheets/ の時刻付き一覧画像を見て、細部は frames/ の連番画像で確認してください。\nmanifest.json の elapsedMs は撮影開始から実際に画像を切り出した時刻です。10fps等は目標値で、負荷による間引き・同一画像の繰り返しがあり得ます。音声は含みません。\n" };
 }
 
 export async function recordSequence(streamId, input, page, measureElement) {
@@ -82,7 +105,7 @@ export async function recordSequence(streamId, input, page, measureElement) {
   const { signal } = controller;
   const session = { controller, recording: false, stopped: false };
   activeSession = session;
-  let stream, video, readyTimer;
+  let stream, video, readyTimer, workspace, outputUrl;
   try {
     // Consume the stream ID immediately, before the countdown (IDs are short-lived).
     stream = await navigator.mediaDevices.getUserMedia({
@@ -101,6 +124,8 @@ export async function recordSequence(streamId, input, page, measureElement) {
       new Promise((_, reject) => { readyTimer = setTimeout(() => reject(new Error("タブの映像を開始できませんでした。")), 8000); })
     ]);
     clearTimeout(readyTimer);
+    workspace = await createSequenceWorkspace();
+    const frameWriter = await workspace.open("frames");
     for (let seconds = 2; seconds > 0; seconds--) {
       signal.throwIfAborted();
       await report("countdown", `${seconds}秒後に連続撮影を開始します。ページを操作できます。`);
@@ -118,8 +143,8 @@ export async function recordSequence(streamId, input, page, measureElement) {
     }
     if (!measureElement) prepareCanvas(video.videoWidth, video.videoHeight);
     const frameFormat = ["webp", "animated-webp"].includes(options.format) ? "webp" : "png";
-    const frames = [];
-    let totalBytes = 0, lastReport = -1, nextAt = 0;
+    const samples = [];
+    let totalBytes = 0, lastReport = -1, nextAt = 0, limitAt;
     session.recording = true;
     await report("recording", `連続撮影中：0 / ${options.seconds}秒`);
     const startedAt = new Date().toISOString(), start = performance.now();
@@ -156,29 +181,43 @@ export async function recordSequence(streamId, input, page, measureElement) {
       context.drawImage(video, x, y, width, height, (size.width - fit.width) / 2, (size.height - fit.height) / 2, fit.width, fit.height);
       const blob = await encode(canvas, frameFormat);
       signal.throwIfAborted();
+      if (totalBytes + blob.size > SEQUENCE_FRAME_LIMIT) {
+        limitAt = elapsedMs;
+        break;
+      }
+      await frameWriter.write(blob);
+      signal.throwIfAborted();
+      samples.push({ name: frameName(samples.length, elapsedMs, frameFormat), elapsedMs, offset: totalBytes, length: blob.size });
       totalBytes += blob.size;
-      if (totalBytes > 128 * 1024 * 1024) throw new Error("画像が128MBを超えました。時間・画像サイズを小さくして再試行してください。");
-      frames.push({ name: frameName(frames.length, elapsedMs, frameFormat), blob, elapsedMs });
+      if (totalBytes === SEQUENCE_FRAME_LIMIT) {
+        limitAt = performance.now() - start;
+        break;
+      }
       const second = Math.floor(elapsedMs / 1000);
       if (second !== lastReport) {
         lastReport = second;
-        await report("recording", `連続撮影中：${second} / ${options.seconds}秒（${frames.length}コマ）`);
+        await report("recording", `連続撮影中：${second} / ${options.seconds}秒（${samples.length}コマ）`);
       }
       nextAt = nextFrameAt(performance.now() - start, options.fps);
     }
     session.recording = false;
     signal.throwIfAborted();
-    const durationActualMs = Math.round(performance.now() - start);
-    const stopReason = session.stopped ? "user" : track.readyState === "ended" ? "stream-ended" : elementEnded ? "element-ended" : "duration";
+    const durationActualMs = Math.round(limitAt ?? (performance.now() - start));
+    const stopReason = limitAt !== undefined ? "size-limit" : session.stopped ? "user"
+      : track.readyState === "ended" ? "stream-ended" : elementEnded ? "element-ended" : "duration";
     stream.getTracks().forEach((item) => item.stop());
     video.pause();
     video.srcObject = null;
-    if (!frames.length) {
+    if (!samples.length) {
       throw new Error(measureElement ? "選択した要素の画像を取得できませんでした。要素を画面に表示して再試行してください。"
         : "画像を取得できませんでした。タブを表示して再試行してください。");
     }
-    await report("packaging", `${frames.length}コマの${SEQUENCE_OUTPUTS[options.format].label}を作成しています…`);
+    await report("packaging", `${stopReason === "size-limit" ? "連番画像が1GBの上限に達しました。\n" : ""}${samples.length}コマの${SEQUENCE_OUTPUTS[options.format].label}を作成しています…`);
     signal.throwIfAborted();
+    const storedFrames = await frameWriter.finish();
+    const frames = samples.map(({ name, elapsedMs, offset, length }) => ({
+      name, elapsedMs, blob: storedFrames.slice(offset, offset + length, `image/${frameFormat}`)
+    }));
     const metadata = { ...size, fps: options.fps, durationActualMs };
     let lastUpdate = performance.now();
     function reportConversion(done, total) {
@@ -186,13 +225,18 @@ export async function recordSequence(streamId, input, page, measureElement) {
       lastUpdate = performance.now();
       return report("packaging", `${SEQUENCE_OUTPUTS[options.format].label}に変換中：${done} / ${total}コマ`);
     }
-    const file = SEQUENCE_OUTPUTS[options.format].extension === "zip"
-      ? await sequenceArchive(frames, options, size, durationActualMs, stopReason, startedAt, page, signal)
-      : await generateAnimation(options.format, frames, metadata, reportConversion, signal);
+    let file;
+    if (SEQUENCE_OUTPUTS[options.format].extension === "zip") {
+      const output = await workspace.open("result.zip", "application/zip");
+      await writeZip(sequenceEntries(frames, options, size, durationActualMs, stopReason, startedAt, page, signal), output.write, signal);
+      file = await output.finish();
+    } else {
+      file = await generateAnimation(options.format, frames, metadata, workspace, reportConversion, signal);
+    }
+    await workspace.remove("frames");
     signal.throwIfAborted();
-    const url = URL.createObjectURL(file);
-    archives.add(url);
-    return { url, frameCount: frames.length, stopReason };
+    outputUrl = registerOutput(file, workspace);
+    return { url: outputUrl, frameCount: frames.length, stopReason };
   } catch (error) {
     if (signal.aborted) return { cancelled: true };
     throw error;
@@ -200,6 +244,7 @@ export async function recordSequence(streamId, input, page, measureElement) {
     clearTimeout(readyTimer);
     stream?.getTracks().forEach((track) => track.stop());
     if (video) { video.pause(); video.srcObject = null; video.remove(); }
+    if (workspace && !outputUrl) await workspace.dispose().catch(console.error);
     activeSession = undefined;
   }
 }
