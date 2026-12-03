@@ -77,6 +77,8 @@ Closing the captured tab or ending sharing saves the audio collected so far. Rec
 3. Capture ends automatically after the selected duration. The extension saves the selected output file in your downloads folder under `screenshots`.
 4. Reopen the extension popup during capture and click **途中で停止して保存** (Stop and save) to keep the frames captured so far. Use **保存せずにキャンセル** (Cancel without saving) during the countdown, capture, or file creation.
 
+To capture an element, click **要素を選んで連続撮影** (Select an element and capture), then click the highlighted element on the page. Use Up and Down to move between parent and child elements, or Escape to cancel selection. The two-second countdown starts after you click the element. Embedded frames (iframes) can be selected as a whole.
+
 Available settings are 1 / 2 / 3 / 5 / 10 / 30 seconds or 1 / 2 / 3 / 5 / 10 minutes (up to 10 minutes), a target rate of 2 / 5 / 10 / 30 fps, a ZIP of WebP or PNG frames, GIF, animated WebP, or MP4, and a maximum width of 960 / 1280 / 1920 px. Settings are retained for the next capture and also apply when using a shortcut.
 
 To convert an earlier PageShot ZIP, click **撮影済みのZIPを変換**, select your archive and output format, and click **変換する**. When conversion finishes, click the save link. Frame delays follow the recorded timestamps, including the final hold up to the end of capture. GIF and WebP loop. MP4 is silent and uses H.264 when supported, with VP9 as an alternative.
@@ -90,7 +92,7 @@ The ZIP contains:
 
 Start by sharing the contact sheets with the AI, then add original frames when finer detail is needed. For an agent that can access local files, you can provide the path to the extracted ZIP folder.
 
-Only the visible area of the tab selected at the start is captured. Audio, offscreen page content, and interaction logs are not included. WebP uses lossy compression at quality 0.82; PNG is lossless. Images retain their aspect ratio and are scaled down only when they exceed the selected width or a height of 1920 px. Resizing the tab during capture may leave blank space within the fixed image dimensions.
+Capture records the visible area of the starting tab or the visible portion of the selected element. The crop follows the element as it moves and skips frames while the element is offscreen. If the element is removed or the tab navigates, the frames already captured are saved. Audio, offscreen page content, and interaction logs are not included. WebP uses lossy compression at quality 0.82. PNG is lossless. Images retain their aspect ratio and are scaled down when they exceed the selected width or a height of 1920 px. Resizing the tab or element during capture may leave blank space within the fixed image dimensions.
 
 The frame rate is a target. Browser rendering and system load may cause missing or duplicate frames; these are not precise video frame timestamps. The extension does not capture overdue frames in a burst. Instead, `elapsedMs` in `manifest.json` records each frame's actual extraction time. Keep the target tab visible and do not minimize its window while capturing. If tab sharing ends, the frames already captured are saved. Capture ends with an error if sequential frame images exceed 128 MB, to protect memory usage.
 
@@ -108,7 +110,7 @@ Chromium allows extensions to suggest default keys for up to four commands. As a
 ## Capture methods and limitations
 
 - **Visible area**: uses `chrome.tabs.captureVisibleTab()` to capture the part of the page visible at the current scroll position.
-- **Frame sequence**: sends the tab's video stream to an offscreen document through `tabCapture`, then converts frames to images using Canvas. This avoids the normal `captureVisibleTab` limit of two calls per second and does not insert capture UI into the page. The extension bundles gifenc 1.0.3 and mp4-muxer 5.2.2 with their MIT licenses.
+- **Frame sequence**: sends the tab's video stream to an offscreen document through `tabCapture`, then converts frames to images using Canvas. This avoids the normal `captureVisibleTab` limit of two calls per second. The element picker disappears before capture starts. The extension bundles gifenc 1.0.3 and mp4-muxer 5.2.2 with their MIT licenses.
 - **Full page**: temporarily attaches to the target tab through `chrome.debugger`, then passes `cssContentSize` from `Page.getLayoutMetrics` as the `clip` for `Page.captureScreenshot`. This includes content outside the viewport in both directions. At browser zoom levels other than 100%, the extension captures overlapping viewport images and stitches them together to avoid repeated image content caused by scaling. At 100% zoom, for short pages or pages where repeated content is detected, it attempts to temporarily expand the viewport to the full page height within size limits. If that is unavailable, it scrolls through the page, captures overlapping viewport images, and stitches them together. The original viewport and scroll position are restored afterward.
 - During full-page capture, the browser shows a notification that a debugger is attached. If capture conflicts with Developer Tools or another debugging extension, close them before capturing.
 - Images taller than one viewport are checked for repeated content even when the second viewport is only partially present. Detection requires at least 20% of a viewport and 32 image pixels of matching rows at the end; smaller portions do not provide enough evidence.
@@ -165,13 +167,13 @@ Generate a ZIP containing only the files needed to run the extension:
 npm.cmd run package
 ```
 
-The output is `dist/korochin-pageshot-v1.7.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
+The output is `dist/korochin-pageshot-v1.8.0.zip`. The ZIP contains a versioned top-level folder. After extracting it, select that folder with **Load unpacked** in Chrome / Edge. Tests, GitHub Actions, and development files are excluded.
 
 On GitHub, pushing a tag whose version matches `manifest.json` runs tests and syntax checks, then automatically creates a release with the ZIP attached.
 
 ```powershell
-git tag v1.7.0
-git push origin v1.7.0
+git tag v1.8.0
+git push origin v1.8.0
 ```
 
 If the tag version does not match `manifest.json`, the workflow fails to prevent an incorrect release. Before the next release, update `manifest.json` and `package.json` to the same version.

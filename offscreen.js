@@ -110,7 +110,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
   if (message.type === "record-sequence") {
-    recordSequence(message.streamId, message.options, message.page).then(
+    const measureElement = message.captureElement ? async () => {
+      const response = await chrome.runtime.sendMessage({ target: "sequence-element-region" });
+      return response?.region ?? null;
+    } : undefined;
+    recordSequence(message.streamId, message.options, message.page, measureElement).then(
       (value) => sendResponse({ ok: true, value }),
       (error) => sendResponse({ ok: false, error: error?.message || String(error) })
     );

@@ -6,7 +6,7 @@ const buttons = [...document.querySelectorAll(".capture")];
 const captureDelay = document.querySelector("#capture-delay");
 const captureDelaySetting = document.querySelector("#capture-delay-setting");
 const captureCancelButton = document.querySelector("#capture-cancel");
-const startButton = document.querySelector("#sequence-start");
+const sequenceStartButtons = [...document.querySelectorAll("[data-sequence-target]")];
 const stopButton = document.querySelector("#sequence-stop");
 const sequenceCancelButton = document.querySelector("#sequence-cancel");
 const audioStartButton = document.querySelector("#audio-start");
@@ -28,7 +28,7 @@ function showStatus(status) {
   currentStatus = status;
   statusElement.textContent = status.message;
   statusElement.classList.toggle("error", status.state === "error");
-  const busy = ["capturing", "preparing", "countdown", "recording", "packaging"].includes(status.state);
+  const busy = ["capturing", "preparing", "selecting", "countdown", "recording", "packaging"].includes(status.state);
   [...buttons, ...settings, captureDelay].forEach((item) => { item.disabled = busy; });
   const waitingForCapture = status.state === "countdown" && status.operation === "capture-delay";
   captureDelaySetting.hidden = waitingForCapture;
@@ -44,7 +44,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes.captureStatus) showStatus(changes.captureStatus.newValue);
 });
 
-for (const button of buttons.filter((item) => item !== startButton && item !== audioStartButton)) {
+for (const button of buttons.filter((item) => !item.dataset.sequenceTarget && item !== audioStartButton)) {
   button.addEventListener("click", async () => {
     const copiesTitle = button.dataset.action === "copy-title";
     if (!copiesTitle && !captureDelay.reportValidity()) return;
@@ -97,16 +97,19 @@ for (const setting of settings) {
   });
 }
 
-startButton.addEventListener("click", async () => {
-  try {
-    const options = selectedOptions();
-    showStatus({ state: "preparing", message: "連続撮影を準備しています…" });
-    await chrome.storage.local.set({ sequenceOptions: options });
-    // The offscreen document owns the capture after this popup closes.
-    chrome.runtime.sendMessage({ type: "sequence-start", options }).catch(() => {});
-    window.close();
-  } catch (error) { showStatus({ state: "error", message: error.message }); }
-});
+for (const button of sequenceStartButtons) {
+  button.addEventListener("click", async () => {
+    try {
+      const options = selectedOptions();
+      const captureElement = button.dataset.sequenceTarget === "element";
+      showStatus({ state: "preparing", message: "連続撮影を準備しています…" });
+      await chrome.storage.local.set({ sequenceOptions: options });
+      // The picker needs focus on the page, and recording outlives the popup.
+      chrome.runtime.sendMessage({ type: "sequence-start", options, captureElement }).catch(() => {});
+      window.close();
+    } catch (error) { showStatus({ state: "error", message: error.message }); }
+  });
+}
 
 audioStartButton.addEventListener("click", async () => {
   showStatus({ state: "preparing", mode: "audio", message: "音声録音を準備しています…" });

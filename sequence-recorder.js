@@ -75,7 +75,7 @@ async function sequenceArchive(frames, options, size, durationActualMs, stopReas
   ], signal);
 }
 
-export async function recordSequence(streamId, input, page) {
+export async function recordSequence(streamId, input, page, measureElement) {
   if (activeSession) throw new Error("連続撮影はすでに実行中です。");
   const options = sequenceOptions(input);
   const controller = new AbortController();
@@ -108,11 +108,15 @@ export async function recordSequence(streamId, input, page) {
     }
     signal.throwIfAborted();
     if (track.readyState === "ended") throw new Error("タブの共有が終了しました。");
-    const size = fittedSize(video.videoWidth, video.videoHeight, options.maxWidth);
     const canvas = document.createElement("canvas");
-    canvas.width = size.width;
-    canvas.height = size.height;
-    const context = canvas.getContext("2d", { alpha: false });
+    let size, context, elementEnded = false;
+    function prepareCanvas(width, height) {
+      size = fittedSize(width, height, options.maxWidth);
+      canvas.width = size.width;
+      canvas.height = size.height;
+      context = canvas.getContext("2d", { alpha: false });
+    }
+    if (!measureElement) prepareCanvas(video.videoWidth, video.videoHeight);
     const frameFormat = ["webp", "animated-webp"].includes(options.format) ? "webp" : "png";
     const frames = [];
     let totalBytes = 0, lastReport = -1, nextAt = 0;
@@ -125,12 +129,31 @@ export async function recordSequence(streamId, input, page) {
       if (elapsed >= durationMs) break;
       if (elapsed < nextAt) { await wait(Math.min(50, Math.ceil(nextAt - elapsed))); continue; }
       if (video.readyState < 2) { await wait(20); continue; }
-      // Preserve aspect ratio if the user resizes the source tab during capture.
-      const fit = fittedSize(video.videoWidth, video.videoHeight, size.width, size.height);
+      let x = 0, y = 0, width = video.videoWidth, height = video.videoHeight;
+      if (measureElement) {
+        const region = await measureElement();
+        signal.throwIfAborted();
+        if (region === null) { elementEnded = true; break; }
+        const sampledAt = performance.now() - start;
+        if (session.stopped || track.readyState === "ended" || sampledAt >= durationMs) break;
+        if (region.width <= 0 || region.height <= 0) {
+          nextAt = nextFrameAt(sampledAt, options.fps);
+          continue;
+        }
+        // Tab capture centers the viewport inside the video when their aspect ratios differ.
+        const scale = Math.min(video.videoWidth / region.viewportWidth, video.videoHeight / region.viewportHeight);
+        x = (video.videoWidth - region.viewportWidth * scale) / 2 + region.left * scale;
+        y = (video.videoHeight - region.viewportHeight * scale) / 2 + region.top * scale;
+        width = region.width * scale;
+        height = region.height * scale;
+      }
+      if (!size) prepareCanvas(width, height);
+      // Keep all frames the same size when the source or selection resizes.
+      const fit = fittedSize(width, height, size.width, size.height);
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, size.width, size.height);
       const elapsedMs = Math.round((performance.now() - start) * 1000) / 1000;
-      context.drawImage(video, (size.width - fit.width) / 2, (size.height - fit.height) / 2, fit.width, fit.height);
+      context.drawImage(video, x, y, width, height, (size.width - fit.width) / 2, (size.height - fit.height) / 2, fit.width, fit.height);
       const blob = await encode(canvas, frameFormat);
       signal.throwIfAborted();
       totalBytes += blob.size;
@@ -146,11 +169,14 @@ export async function recordSequence(streamId, input, page) {
     session.recording = false;
     signal.throwIfAborted();
     const durationActualMs = Math.round(performance.now() - start);
-    const stopReason = session.stopped ? "user" : track.readyState === "ended" ? "stream-ended" : "duration";
+    const stopReason = session.stopped ? "user" : track.readyState === "ended" ? "stream-ended" : elementEnded ? "element-ended" : "duration";
     stream.getTracks().forEach((item) => item.stop());
     video.pause();
     video.srcObject = null;
-    if (!frames.length) throw new Error("画像を取得できませんでした。タブを表示して再試行してください。");
+    if (!frames.length) {
+      throw new Error(measureElement ? "選択した要素の画像を取得できませんでした。要素を画面に表示して再試行してください。"
+        : "画像を取得できませんでした。タブを表示して再試行してください。");
+    }
     await report("packaging", `${frames.length}コマの${SEQUENCE_OUTPUTS[options.format].label}を作成しています…`);
     signal.throwIfAborted();
     const metadata = { ...size, fps: options.fps, durationActualMs };

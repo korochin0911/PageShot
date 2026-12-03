@@ -53,7 +53,7 @@ async function copyImageToClipboard(dataUrl, tab) {
 }
 
 async function publishStatus(status) {
-  const badges = { capturing: "…", preparing: "…", countdown: "WAIT", recording: "REC", packaging: "…", cancelled: "", started: "↓", copied: "✓", error: "!" };
+  const badges = { capturing: "…", preparing: "…", selecting: "…", countdown: "WAIT", recording: "REC", packaging: "…", cancelled: "", started: "↓", copied: "✓", error: "!" };
   const badge = status.state === "countdown" && status.operation === "capture-delay"
     ? String(status.seconds)
     : badges[status.state] ?? "";
@@ -184,6 +184,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     publishStatus(message.status).then(() => sendResponse({ ok: true }));
     return true;
   }
+  if (fromOffscreen && message?.target === "sequence-element-region") {
+    sequence.measureElement().then((region) => sendResponse({ region }));
+    return true;
+  }
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html")) return;
   if (message?.type === "audio-start") {
     exclusive(() => audio.start()).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
@@ -202,7 +206,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "sequence-start") {
-    exclusive(() => sequence.run(message.options)).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+    exclusive(() => sequence.run(message.options, undefined, message.captureElement === true))
+      .then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
   if (message?.type === "copy-title") {

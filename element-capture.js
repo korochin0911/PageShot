@@ -1,7 +1,11 @@
 // Runs in the extension's isolated world. Keep the DOM reference here so a
 // rerender or navigation cannot silently redirect later tiles to another pane.
-function selectScroller() {
+export function selectScroller(mode = "scroll") {
   return new Promise((resolve) => {
+    const sequence = mode === "sequence";
+    const instruction = sequence
+      ? "要素をクリックして連続撮影（↑↓で選択範囲を変更、Escでキャンセル）"
+      : "スクロール枠をクリックして撮影（Escでキャンセル）";
     const overlay = document.createElement("div");
     overlay.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;cursor:crosshair!important";
     const shadow = overlay.attachShadow({ mode: "closed" });
@@ -9,10 +13,12 @@ function selectScroller() {
     outline.style.cssText = "position:fixed;pointer-events:none;box-shadow:inset 0 0 0 3px #0078d4;background:#0078d415";
     const hint = document.createElement("div");
     hint.style.cssText = "position:fixed;top:8px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:6px;background:#17221d;color:white;font:14px sans-serif;pointer-events:none";
-    hint.textContent = "スクロール枠をクリックして撮影（Escでキャンセル）";
+    hint.textContent = instruction;
     shadow.append(outline, hint);
     document.documentElement.append(overlay);
 
+    const parent = el => el.assignedSlot || el.parentElement || el.getRootNode().host;
+    let hovered, choices = [], choice = 0;
     function targetAt(x, y) {
       // A decorative layer or a custom scrollbar can be a sibling of the
       // scrollport. Keep the picker interactive while testing the layers below.
@@ -23,7 +29,12 @@ function selectScroller() {
           if (!inner) break;
           hit = inner;
         }
-        for (let el = hit; el && el !== document.scrollingElement; el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
+        for (let el = hit; el; el = parent(el)) {
+          if (sequence) {
+            if (el instanceof HTMLElement && el.getClientRects().length) return el;
+            continue;
+          }
+          if (el === document.scrollingElement) break;
           if (el instanceof HTMLIFrameElement) return el;
           if (!(el instanceof HTMLElement)) continue;
           const style = getComputedStyle(el);
@@ -32,48 +43,111 @@ function selectScroller() {
         }
       }
       const root = document.scrollingElement;
-      if (root && (root.scrollHeight > root.clientHeight || root.scrollWidth > root.clientWidth)) return root;
+      if (!sequence && root && (root.scrollHeight > root.clientHeight || root.scrollWidth > root.clientWidth)) return root;
+    }
+    function pointedTarget(event) {
+      const el = targetAt(event.clientX, event.clientY);
+      if (!sequence) return el;
+      if (el !== hovered) {
+        hovered = el;
+        choices = [];
+        choice = 0;
+        for (let node = el; node; node = parent(node)) {
+          if (node instanceof HTMLElement && node.getClientRects().length) choices.push(node);
+        }
+      }
+      return choices[choice];
     }
     function finish(el) {
       clearTimeout(timer);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pagehide", cancel);
       overlay.remove();
-      if (el) globalThis.pageShotScrollTarget = el;
-      if (el instanceof HTMLIFrameElement) el.focus({ preventScroll: true });
-      resolve(el instanceof HTMLIFrameElement ? "frame" : Boolean(el));
+      if (el) {
+        if (sequence) globalThis.pageShotSequenceTarget = el;
+        else globalThis.pageShotScrollTarget = el;
+      }
+      const enterFrame = !sequence && el instanceof HTMLIFrameElement;
+      if (enterFrame) el.focus({ preventScroll: true });
+      resolve(enterFrame ? "frame" : Boolean(el));
     }
     function cancel() { finish(null); }
     function onKey(event) {
-      if (event.key !== "Escape") return;
+      const changeChoice = sequence && choices.length && ["ArrowUp", "ArrowDown"].includes(event.key);
+      if (event.key !== "Escape" && !changeChoice) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      cancel();
+      if (event.key === "Escape") cancel();
+      else {
+        choice = Math.max(0, Math.min(choices.length - 1, choice + (event.key === "ArrowUp" ? 1 : -1)));
+        showTarget(choices[choice]);
+      }
     }
-    overlay.addEventListener("pointermove", event => {
-      const el = targetAt(event.clientX, event.clientY);
-      const rect = el === document.scrollingElement && el
+    function showTarget(el) {
+      const rect = !sequence && el === document.scrollingElement && el
         ? { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight }
         : el?.getBoundingClientRect();
-      hint.textContent = el instanceof HTMLIFrameElement ? "埋め込み画面です。クリックして内側のスクロール枠を選択（Escでキャンセル）"
-        : "スクロール枠をクリックして撮影（Escでキャンセル）";
+      hint.textContent = !sequence && el instanceof HTMLIFrameElement
+        ? "埋め込み画面です。クリックして内側のスクロール枠を選択（Escでキャンセル）" : instruction;
       outline.hidden = !rect;
       if (rect) Object.assign(outline.style, {
         left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px"
       });
-    });
+    }
+    overlay.addEventListener("pointermove", event => showTarget(pointedTarget(event)));
     overlay.addEventListener("pointerdown", event => event.preventDefault());
     overlay.addEventListener("click", event => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      const el = targetAt(event.clientX, event.clientY);
+      const el = pointedTarget(event);
       if (el) finish(el);
-      else hint.textContent = "スクロールできる枠の内側をクリックしてください（Escでキャンセル）";
+      else hint.textContent = sequence ? instruction : "スクロールできる枠の内側をクリックしてください（Escでキャンセル）";
     });
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pagehide", cancel, { once: true });
     const timer = setTimeout(cancel, 60_000);
   });
+}
+
+// Runs in the same isolated document as the picker. Return viewport-relative CSS pixels.
+export function measureSequenceElement() {
+  const el = globalThis.pageShotSequenceTarget;
+  if (!el?.isConnected || el.ownerDocument !== document) return null;
+  if (document.hidden || getComputedStyle(el).visibility !== "visible") return { width: 0, height: 0 };
+  const viewport = window.visualViewport;
+  const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+  const viewportWidth = viewport && viewport.scale !== 1 ? viewport.width : innerWidth;
+  const viewportHeight = viewport && viewport.scale !== 1 ? viewport.height : innerHeight;
+  const rect = el.getBoundingClientRect();
+  let left = Math.max(x, rect.left), top = Math.max(y, rect.top);
+  let right = Math.min(x + (viewport?.width ?? viewportWidth), rect.right);
+  let bottom = Math.min(y + (viewport?.height ?? viewportHeight), rect.bottom);
+  const parent = node => node.assignedSlot || node.parentElement || node.getRootNode().host;
+  for (let node = parent(el); node && node !== document.documentElement; node = parent(node)) {
+    const { overflowX, overflowY, display } = getComputedStyle(node);
+    if (display === "contents" || display === "inline" || (overflowX === "visible" && overflowY === "visible")) continue;
+    const box = node.getBoundingClientRect();
+    const scaleX = node.offsetWidth ? box.width / node.offsetWidth : 1;
+    const scaleY = node.offsetHeight ? box.height / node.offsetHeight : 1;
+    if (overflowX !== "visible") {
+      const edge = box.left + node.clientLeft * scaleX;
+      left = Math.max(left, edge);
+      right = Math.min(right, edge + node.clientWidth * scaleX);
+    }
+    if (overflowY !== "visible") {
+      const edge = box.top + node.clientTop * scaleY;
+      top = Math.max(top, edge);
+      bottom = Math.min(bottom, edge + node.clientHeight * scaleY);
+    }
+  }
+  return {
+    left: left - x, top: top - y, width: Math.max(0, right - left), height: Math.max(0, bottom - top),
+    viewportWidth, viewportHeight
+  };
+}
+
+export function releaseSequenceElement() {
+  delete globalThis.pageShotSequenceTarget;
 }
 
 // Coordinates and offsets are in CSS pixels. Keep the original position before

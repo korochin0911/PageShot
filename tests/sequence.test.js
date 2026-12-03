@@ -69,10 +69,16 @@ test("capture lock excludes other operations and releases after an exception", a
   assert.equal(await run(() => 42), 42);
 });
 
-function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress", onRecord } = {}) {
+function serviceFixture({ cancel = false, failDownload = false, downloadState = "in_progress", onRecord, selection } = {}) {
   const data = {}, statuses = [], calls = [];
   const api = {
     tabs: { query: async () => [{ id: 42, title: "Example", url: "https://example.com/" }] },
+    scripting: { executeScript: async (request) => {
+      calls.push([request.func.name, request]);
+      if (request.func.name === "selectScroller") return [selection];
+      if (request.func.name === "measureSequenceElement") return [{ result: { width: 100, height: 80 } }];
+      return [];
+    } },
     tabCapture: { getMediaStreamId: async (params) => { calls.push(["stream", params]); return "stream-42"; } },
     downloads: {
       download: async (params) => { calls.push(["download", params]); if (failDownload) throw new Error("disk"); return 7; },
@@ -130,9 +136,32 @@ test("cancelling as the output becomes ready releases it without starting a down
   assert.equal(f.statuses.at(-1).state, "cancelled");
 });
 
+test("element capture selects before requesting a stream and measures and releases only the selected document", async () => {
+  const f = serviceFixture({
+    selection: { result: true, documentId: "original" },
+    onRecord: async () => assert.deepEqual(await f.service.measureElement(), { width: 100, height: 80 })
+  });
+  assert.equal((await f.service.run({}, undefined, true)).ok, true);
+  assert.deepEqual(f.calls.map(([type]) => type), [
+    "selectScroller", "prepare-sequence", "stream", "record-sequence", "measureSequenceElement", "download", "releaseSequenceElement"
+  ]);
+  assert.deepEqual(f.calls[0][1].args, ["sequence"]);
+  assert.equal(f.calls[3][1].captureElement, true);
+  for (const [, request] of [f.calls[4], f.calls.at(-1)]) {
+    assert.deepEqual(request.target, { tabId: 42, documentIds: ["original"] });
+  }
+  assert.equal(await f.service.measureElement(), null);
+});
+
+test("cancelling element selection never requests a stream or starts a download", async () => {
+  const f = serviceFixture({ selection: { result: false, documentId: "original" } });
+  assert.deepEqual(await f.service.run({}, undefined, true), { ok: true, cancelled: true });
+  assert.deepEqual(f.calls.map(([type]) => type), ["selectScroller"]);
+});
+
 async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false } = {}) {
   let now = 0, stopped = 0, removed = false;
-  const statuses = [], labels = [];
+  const statuses = [], labels = [], crops = [];
   const track = { readyState: "live", stop() { stopped++; this.readyState = "ended"; } };
   const video = { videoWidth: 1920, videoHeight: 1080, readyState: 4, play: async () => {}, pause() {}, remove() { removed = true; } };
   const original = new Map();
@@ -152,7 +181,11 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
   replace("document", {
     body: { append() {} },
     createElement: (tag) => tag === "video" ? video : {
-      getContext: () => ({ fillRect() {}, drawImage() {}, fillText: (text) => labels.push(text) }),
+      getContext: () => ({
+        fillRect() {},
+        drawImage: (source, ...args) => { if (source === video) crops.push(args); },
+        fillText: (text) => labels.push(text)
+      }),
       toBlob: (callback, type) => { now += encodingMs; callback(encodeFailure ? null : new Blob(["image"], { type })); }
     }
   });
@@ -161,7 +194,7 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
     return { width: 1280, height: 720, close() {} };
   });
   replace("chrome", { runtime: { sendMessage: async ({ status }) => { statuses.push(status); onStatus(status); } } });
-  try { await run({ statuses, labels }); }
+  try { await run({ statuses, labels, crops }); }
   finally {
     for (const [name, descriptor] of original) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -186,6 +219,39 @@ test("3-second capture produces 30 ordered frames, 3 labelled sheets and real ti
       assert.equal(metadata.height, 720);
       assert.equal(labels.length, 30);
       assert.match(labels[10], /#0011.*1\.000 s/);
+    } finally { releaseSequence(result.url); }
+  });
+});
+
+test("element frames follow the current bounds, skip offscreen samples and stop when the element is removed", async () => {
+  await recorderFixture(async ({ crops }) => {
+    const viewport = { viewportWidth: 960, viewportHeight: 540 };
+    const regions = [
+      { width: 0, height: 0 },
+      { ...viewport, left: 100, top: 20, width: 200, height: 120 },
+      { ...viewport, left: 180, top: 10, width: 200, height: 100 },
+      null
+    ];
+    const result = await recordSequence("stream", { seconds: 1 }, {}, async () => regions.shift());
+    try {
+      assert.equal(result.stopReason, "element-ended");
+      const { meta } = await readSequenceZip(await (await fetch(result.url)).blob());
+      assert.deepEqual([meta.width, meta.height], [400, 240]);
+      assert.deepEqual(meta.frames.map(({ elapsedMs }) => elapsedMs), [100, 200]);
+      assert.deepEqual(crops, [
+        [200, 40, 400, 240, 0, 0, 400, 240],
+        [360, 20, 400, 200, 0, 20, 400, 200]
+      ]);
+    } finally { releaseSequence(result.url); }
+  });
+});
+
+test("element coordinates account for padding around the viewport in the video", async () => {
+  await recorderFixture(async ({ crops }) => {
+    const region = { left: 100, top: 40, width: 200, height: 100, viewportWidth: 960, viewportHeight: 480 };
+    const result = await recordSequence("stream", { seconds: 1 }, {}, async () => region);
+    try {
+      assert.deepEqual(crops[0], [200, 140, 400, 200, 0, 0, 400, 200]);
     } finally { releaseSequence(result.url); }
   });
 });
