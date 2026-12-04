@@ -1,11 +1,11 @@
 {
   "name": "korochin-pageshot",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check background.js && node --check capture.js && node --check element-capture.js && node --check clipboard.js && node --check image-analysis.js && node --check offscreen.js && node --check popup.js && node --check sequence.js && node --check sequence-storage.js && node --check sequence-service.js && node --check sequence-recorder.js && node --check sequence-animation.js && node --check sequence-import.js && node --check sequence-converter.js && node --check zip.js && node --check audio-recorder.js && node --check audio-service.js && node --check webm-duration.js",
+    "check": "node --check background.js && node --check capture.js && node --check element-capture.js && node --check clipboard.js && node --check image-analysis.js && node --check offscreen.js && node --check popup.js && node --check sequence.js && node --check sequence-storage.js && node --check sequence-service.js && node --check sequence-recorder.js && node --check sequence-frame-pipeline.js && node --check sequence-encoder-worker.js && node --check sequence-animation.js && node --check sequence-import.js && node --check sequence-converter.js && node --check zip.js && node --check audio-recorder.js && node --check audio-service.js && node --check webm-duration.js",
     "package": "pwsh -NoProfile -File scripts/package.ps1"
   }
 }

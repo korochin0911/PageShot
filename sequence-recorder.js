@@ -1,5 +1,6 @@
-import { SEQUENCE_FRAME_LIMIT, SEQUENCE_OUTPUTS, fittedSize, frameName, nextFrameAt, sequenceOptions } from "./sequence.js";
+import { SEQUENCE_OUTPUTS, fittedSize, nextFrameAt, sequenceOptions } from "./sequence.js";
 import { ANIMATION_TYPES, generateAnimation } from "./sequence-animation.js";
+import { createFramePipeline } from "./sequence-frame-pipeline.js";
 import { createSequenceWorkspace, holdSequenceWorkspace } from "./sequence-storage.js";
 import { writeZip } from "./zip.js";
 
@@ -105,7 +106,7 @@ export async function recordSequence(streamId, input, page, measureElement) {
   const { signal } = controller;
   const session = { controller, recording: false, stopped: false };
   activeSession = session;
-  let stream, video, readyTimer, workspace, outputUrl;
+  let stream, video, readyTimer, workspace, outputUrl, pipeline;
   try {
     // Consume the stream ID immediately, before the countdown (IDs are short-lived).
     stream = await navigator.mediaDevices.getUserMedia({
@@ -126,6 +127,9 @@ export async function recordSequence(streamId, input, page, measureElement) {
     clearTimeout(readyTimer);
     workspace = await createSequenceWorkspace();
     const frameWriter = await workspace.open("frames");
+    signal.throwIfAborted();
+    const frameFormat = ["webp", "animated-webp"].includes(options.format) ? "webp" : "png";
+    pipeline = createFramePipeline(frameWriter, frameFormat, options.fps, signal);
     for (let seconds = 2; seconds > 0; seconds--) {
       signal.throwIfAborted();
       await report("countdown", `${seconds}秒後に連続撮影を開始します。ページを操作できます。`);
@@ -133,7 +137,7 @@ export async function recordSequence(streamId, input, page, measureElement) {
     }
     signal.throwIfAborted();
     if (track.readyState === "ended") throw new Error("タブの共有が終了しました。");
-    const canvas = document.createElement("canvas");
+    const canvas = new OffscreenCanvas(1, 1);
     let size, context, elementEnded = false;
     function prepareCanvas(width, height) {
       size = fittedSize(width, height, options.maxWidth);
@@ -142,25 +146,24 @@ export async function recordSequence(streamId, input, page, measureElement) {
       context = canvas.getContext("2d", { alpha: false });
     }
     if (!measureElement) prepareCanvas(video.videoWidth, video.videoHeight);
-    const frameFormat = ["webp", "animated-webp"].includes(options.format) ? "webp" : "png";
-    const samples = [];
-    let totalBytes = 0, lastReport = -1, nextAt = 0, limitAt;
+    let lastReport = -1, nextAt = 0, progress;
     session.recording = true;
     await report("recording", `連続撮影中：0 / ${options.seconds}秒`);
     const startedAt = new Date().toISOString(), start = performance.now();
     const durationMs = options.seconds * 1000;
-    while (!session.stopped && !signal.aborted && track.readyState !== "ended") {
+    while (!session.stopped && !signal.aborted && !pipeline.done && track.readyState !== "ended") {
       const elapsed = performance.now() - start;
       if (elapsed >= durationMs) break;
       if (elapsed < nextAt) { await wait(Math.min(50, Math.ceil(nextAt - elapsed))); continue; }
       if (video.readyState < 2) { await wait(20); continue; }
+      if (pipeline.full) { nextAt = nextFrameAt(elapsed, options.fps); continue; }
       let x = 0, y = 0, width = video.videoWidth, height = video.videoHeight;
       if (measureElement) {
         const region = await measureElement();
         signal.throwIfAborted();
         if (region === null) { elementEnded = true; break; }
         const sampledAt = performance.now() - start;
-        if (session.stopped || track.readyState === "ended" || sampledAt >= durationMs) break;
+        if (session.stopped || pipeline.done || track.readyState === "ended" || sampledAt >= durationMs) break;
         if (region.width <= 0 || region.height <= 0) {
           nextAt = nextFrameAt(sampledAt, options.fps);
           continue;
@@ -179,35 +182,31 @@ export async function recordSequence(streamId, input, page, measureElement) {
       context.fillRect(0, 0, size.width, size.height);
       const elapsedMs = Math.round((performance.now() - start) * 1000) / 1000;
       context.drawImage(video, x, y, width, height, (size.width - fit.width) / 2, (size.height - fit.height) / 2, fit.width, fit.height);
-      const blob = await encode(canvas, frameFormat);
-      signal.throwIfAborted();
-      if (totalBytes + blob.size > SEQUENCE_FRAME_LIMIT) {
-        limitAt = elapsedMs;
-        break;
-      }
-      await frameWriter.write(blob);
-      signal.throwIfAborted();
-      samples.push({ name: frameName(samples.length, elapsedMs, frameFormat), elapsedMs, offset: totalBytes, length: blob.size });
-      totalBytes += blob.size;
-      if (totalBytes === SEQUENCE_FRAME_LIMIT) {
-        limitAt = performance.now() - start;
-        break;
-      }
+      pipeline.submit(canvas.transferToImageBitmap(), elapsedMs);
       const second = Math.floor(elapsedMs / 1000);
       if (second !== lastReport) {
         lastReport = second;
-        await report("recording", `連続撮影中：${second} / ${options.seconds}秒（${samples.length}コマ）`);
+        const message = `連続撮影中：${second} / ${options.seconds}秒（${pipeline.count}コマ）`;
+        progress = report("recording", message).catch(console.error);
       }
       nextAt = nextFrameAt(performance.now() - start, options.fps);
     }
     session.recording = false;
     signal.throwIfAborted();
-    const durationActualMs = Math.round(limitAt ?? (performance.now() - start));
-    const stopReason = limitAt !== undefined ? "size-limit" : session.stopped ? "user"
-      : track.readyState === "ended" ? "stream-ended" : elementEnded ? "element-ended" : "duration";
+    const stoppedAt = performance.now() - start;
+    const streamEnded = track.readyState === "ended";
     stream.getTracks().forEach((item) => item.stop());
     video.pause();
     video.srcObject = null;
+    canvas.width = 0;
+    const { samples, limitAt } = await pipeline.finish();
+    await pipeline.dispose();
+    pipeline = undefined;
+    await progress;
+    signal.throwIfAborted();
+    const durationActualMs = Math.round(limitAt ?? stoppedAt);
+    const stopReason = limitAt !== undefined ? "size-limit" : session.stopped ? "user"
+      : streamEnded ? "stream-ended" : elementEnded ? "element-ended" : "duration";
     if (!samples.length) {
       throw new Error(measureElement ? "選択した要素の画像を取得できませんでした。要素を画面に表示して再試行してください。"
         : "画像を取得できませんでした。タブを表示して再試行してください。");
@@ -244,6 +243,7 @@ export async function recordSequence(streamId, input, page, measureElement) {
     clearTimeout(readyTimer);
     stream?.getTracks().forEach((track) => track.stop());
     if (video) { video.pause(); video.srcObject = null; video.remove(); }
+    await pipeline?.dispose();
     if (workspace && !outputUrl) await workspace.dispose().catch(console.error);
     activeSession = undefined;
   }

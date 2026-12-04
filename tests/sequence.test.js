@@ -227,7 +227,9 @@ function storageFixture() {
   return { storage: { getDirectory: async () => root }, locks, writes, root };
 }
 
-async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false, frameSizes = [] } = {}) {
+async function recorderFixture(run, {
+  encodingMs = () => 5, onStatus = () => {}, onBitmap = () => {}, encodeFailure = false, frameSizes = [], frameContents = []
+} = {}) {
   let now = 0, stopped = 0, removed = false;
   const statuses = [], labels = [], crops = [];
   const track = { readyState: "live", stop() { stopped++; this.readyState = "ended"; } };
@@ -237,14 +239,30 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
     original.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   };
-  const timer = globalThis.setTimeout;
+  const timers = new Map();
+  let nextTimer = 0, stepping = false;
+  function schedule() {
+    if (stepping || !timers.size) return;
+    stepping = true;
+    setImmediate(() => {
+      stepping = false;
+      const task = [...timers].reduce((earliest, entry) => !earliest || entry[1].time < earliest[1].time ? entry : earliest, null);
+      if (!task) return;
+      const [id, { time, callback }] = task;
+      timers.delete(id);
+      now = time;
+      callback();
+      schedule();
+    });
+  }
   replace("performance", { now: () => now });
   replace("setTimeout", (callback, ms) => {
-    if (ms > 1000) return timer(callback, ms);
-    now += ms;
-    queueMicrotask(callback);
-    return 0;
+    const id = ++nextTimer;
+    timers.set(id, { callback, time: now + ms });
+    schedule();
+    return id;
   });
+  replace("clearTimeout", (id) => timers.delete(id));
   const disk = storageFixture();
   let encodedFrames = 0;
   replace("navigator", {
@@ -259,14 +277,34 @@ async function recorderFixture(run, { encodingMs = 5, onStatus = () => {}, onBit
         drawImage: (source, ...args) => { if (source === video) crops.push(args); },
         fillText: (text) => labels.push(text)
       }),
-      toBlob: (callback, type) => {
-        now += encodingMs;
-        const blob = new Blob(["image"], { type });
-        const size = frameSizes[encodedFrames++];
-        if (size !== undefined) Object.defineProperty(blob, "size", { value: size });
-        callback(encodeFailure ? null : blob);
-      }
+      toBlob: (callback, type) => callback(new Blob(["sheet"], { type }))
     }
+  });
+  replace("OffscreenCanvas", class {
+    getContext() {
+      return {
+        fillRect() {},
+        drawImage: (source, ...args) => { if (source === video) crops.push(args); }
+      };
+    }
+    transferToImageBitmap() { return { close() {} }; }
+  });
+  replace("Worker", class {
+    timers = new Set();
+    doneAt = 0;
+    postMessage({ id, type }) {
+      const index = encodedFrames++;
+      this.doneAt = Math.max(this.doneAt, now) + encodingMs(index);
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        const blob = new Blob([frameContents[index] ?? "image"], { type });
+        const size = frameSizes[index];
+        if (size !== undefined) Object.defineProperty(blob, "size", { value: size });
+        this.onmessage({ data: { id, blob: encodeFailure ? null : blob } });
+      }, this.doneAt - now);
+      this.timers.add(timer);
+    }
+    terminate() { for (const timer of this.timers) clearTimeout(timer); }
   });
   replace("createImageBitmap", async () => {
     onBitmap();
@@ -356,15 +394,32 @@ test("element coordinates account for padding around the viewport in the video",
   });
 });
 
-test("slow encoder skips missed slots rather than faking 10fps", async () => {
+test("frames stay at 30fps when individual encodes exceed a frame interval and finish out of order", async () => {
+  await recorderFixture(async () => {
+    const result = await recordSequence("stream", { fps: 30, seconds: 1 }, {});
+    try {
+      const { frames, meta } = await readSequenceZip(await (await fetch(result.url)).blob());
+      assert.equal(result.frameCount, 30);
+      assert.equal(meta.durationActualMs, 1000);
+      assert.ok(meta.frames.every(({ elapsedMs }, index) => Math.abs(elapsedMs - index * 1000 / 30) < 1));
+      assert.deepEqual(await Promise.all(frames.slice(0, 2).map(({ blob }) => blob.text())), ["first", "second"]);
+    } finally { await releaseSequence(result.url); }
+  }, { encodingMs: (index) => index === 0 ? 60 : index === 1 ? 5 : 45, frameContents: ["first", "second"] });
+});
+
+test("a sustained overload skips slots and preserves the real capture duration", async () => {
   await recorderFixture(async () => {
     const result = await recordSequence("stream", { seconds: 1 }, {});
     try {
       const entries = await unzipStored(await (await fetch(result.url)).blob());
       const metadata = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
-      assert.deepEqual(metadata.frames.map((frame) => frame.elapsedMs), [0, 200, 400, 600, 800]);
+      const times = metadata.frames.map((frame) => frame.elapsedMs);
+      assert.ok(times.length < 10);
+      assert.deepEqual(times.slice(0, 4), [0, 100, 200, 300]);
+      assert.ok(times.some((time, i) => i && time - times[i - 1] > 100));
+      assert.equal(metadata.durationActualMs, 1000);
     } finally { await releaseSequence(result.url); }
-  }, { encodingMs: 130 });
+  }, { encodingMs: () => 400 });
 });
 
 test("30fps capture ZIP can be imported with all original timestamps", async () => {

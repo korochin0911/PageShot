@@ -44,6 +44,8 @@ $packageFiles = @(
   "sequence-storage.js",
   "sequence-service.js",
   "sequence-recorder.js",
+  "sequence-frame-pipeline.js",
+  "sequence-encoder-worker.js",
   "sequence-animation.js",
   "sequence-import.js",
   "sequence-converter.js",
